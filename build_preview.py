@@ -27,11 +27,17 @@ for a,b in ranges:
 payload={'reports':reports,'pdfs':pdfs,'calendar':calendar_rules(),'today':str(today)}
 dist=ROOT/'frontend'/'dist'
 html=(dist/'index.html').read_text(encoding='utf-8')
+# Inline scripts stay modules: like Vite's external module they are deferred
+# until <div id="root"> has been parsed (a classic inline script in <head>
+# would run first and React would find no container).
 for js in (dist/'assets').glob('*.js'):
-    html=re.sub(r'<script type="module"[^>]*src="/assets/'+re.escape(js.name)+r'"></script>',lambda _: '<script>'+js.read_text(encoding='utf-8').replace('</script','<\\/script')+'</script>',html)
+    html=re.sub(r'<script type="module"[^>]*src="/assets/'+re.escape(js.name)+r'"></script>',lambda _: '<script type="module">'+js.read_text(encoding='utf-8').replace('</script','<\\/script')+'</script>',html)
 for css in (dist/'assets').glob('*.css'):
     html=re.sub(r'<link rel="stylesheet"[^>]*href="/assets/'+re.escape(css.name)+r'">',lambda _:'<style>'+css.read_text(encoding='utf-8')+'</style>',html)
-html=html.replace('<script>', '<script>window.__FORGE_PREVIEW__='+json.dumps(payload,default=str,ensure_ascii=False).replace('</','<\\/')+';</script><script>',1)
+# The captured data must exist before the application module evaluates.
+html=html.replace('<script type="module">', '<script>window.__FORGE_PREVIEW__='+json.dumps(payload,default=str,ensure_ascii=False).replace('</','<\\/')+';</script><script type="module">',1)
+if 'window.__FORGE_PREVIEW__' not in html or '<script type="module">' not in html:
+    raise SystemExit('Aperçu non généré : script de l’application introuvable dans frontend/dist/index.html.')
 html=html.replace('href="/favicon.svg"','href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 30 30\'%3E%3Ctext y=\'24\' font-size=\'25\'%3E⚡%3C/text%3E%3C/svg%3E"')
 (ROOT/'Forge-Energie-Preview.html').write_text(html,encoding='utf-8')
 print('Portable preview generated, including four captured periods and their PDFs.')

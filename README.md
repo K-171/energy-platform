@@ -4,7 +4,7 @@ Plateforme locale de supervision et de simulation de facture énergétique pour 
 
 ## Ouvrir immédiatement
 
-Ouvrir **Forge-Energie-Preview.html** dans un navigateur. Ce fichier autonome contient l’interface et quatre périodes capturées par le vrai moteur Python : aujourd’hui, 7 jours, mois en cours et 60 jours. Les prix et horaires sont fictifs. Les données restent figées; les dates libres, la sauvegarde SQLite et l’enregistrement des paramètres nécessitent le serveur. Les PDF inclus sont de vrais exports calculés par le moteur. Le petit simulateur du fichier autonome utilise seulement les prix de démonstration initiaux; les calculs financiers de l’application serveur utilisent Decimal.
+Ouvrir **Forge-Energie-Preview.html** dans un navigateur. Ce fichier autonome contient l’interface et quatre périodes capturées par le vrai moteur Python : aujourd’hui, 7 jours, mois en cours et 60 jours. Les prix et horaires sont fictifs. Les données restent figées; les dates libres, la sauvegarde SQLite et l’enregistrement des paramètres nécessitent le serveur. Les PDF inclus sont de vrais exports calculés par le moteur. Le petit simulateur du fichier autonome utilise seulement les prix de démonstration initiaux; les calculs financiers de l’application serveur utilisent Decimal. Les simulateurs de compensation réactive et de puissance souscrite reprennent hors ligne les mêmes formules que le serveur; le journal d’activité y reste en lecture seule. Régénérer l’aperçu : `npm run build` dans `frontend`, puis `python build_preview.py` (idéalement avec `ENERGY_DATA_DIR` pointant vers un dossier vide, pour un aperçu purement démonstratif).
 
 ## Lancer l’application complète sous Windows
 
