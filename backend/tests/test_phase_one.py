@@ -19,7 +19,7 @@ def reading(at, index, *, p=0, q=0, s=0, pf=None, mode='live', raw=None):
 
 def put_readings(db, *readings):
     with db.connect() as con:
-        con.executemany('INSERT INTO readings VALUES(?,?,?,?,?,?,?,?,?,?,?)', readings)
+        con.executemany(f'INSERT INTO readings ({db.READING_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?)', readings)
 
 
 def snapshot(at, index):
@@ -215,7 +215,7 @@ def test_raw_retention_preserves_numeric_data_latest_snapshot_and_demo(db):
     assert db.prune_old_raw_snapshots() == 1
     assert db.prune_old_raw_snapshots() == 0
     with db.connect() as con:
-        rows = [tuple(row) for row in con.execute('SELECT * FROM readings ORDER BY mode DESC, timestamp')]
+        rows = [tuple(row) for row in con.execute(f'SELECT {db.READING_COLUMNS} FROM readings ORDER BY mode DESC, timestamp')]
     assert rows == [(*old[:-1], None), (*latest[:-1], None), fresh, demo]
 
 

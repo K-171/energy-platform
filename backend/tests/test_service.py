@@ -10,7 +10,7 @@ from app.pdf import make_pdf
 
 def put_rows(db,rows):
     with db.connect() as con:
-        con.executemany('INSERT INTO readings VALUES(?,?,?,?,?,?,?,?,?,?,?)',rows)
+        con.executemany(f'INSERT INTO readings ({store.READING_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?)',rows)
 
 
 def test_hour_day_month_energy_and_invoice_totals(db):

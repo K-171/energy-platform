@@ -5,6 +5,7 @@ Decimal and ROUND_HALF_UP at invoice-line level, never binary floats.
 """
 from datetime import datetime, timedelta, timezone
 from bisect import bisect_right
+from collections import deque
 from decimal import Decimal, ROUND_HALF_UP
 from math import sqrt, tan, acos, isfinite
 from zoneinfo import ZoneInfo
@@ -174,3 +175,92 @@ def contractual_charges(config, monthly_fraction, *, demand_kva=None, demand_ver
 
 def pf_surcharge(base, pf, threshold):
     return None if pf is None else money(2 * max(D(0), D(threshold)-D(pf)) * D(base))
+
+
+def percentile(values, fraction):
+    """Linear interpolation between adjacent ranks of a measured sample."""
+    ordered = sorted(values)
+    position = fraction * (len(ordered) - 1)
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def rolling_power(samples, *, window_seconds=600, max_gap_seconds=120):
+    """Time-weighted trapezoidal mean at observed window endpoints."""
+    window = timedelta(seconds=window_seconds)
+    intervals = deque()
+    area = 0.0
+    averages = {}
+    for (left, first), (right, last) in zip(samples, samples[1:]):
+        seconds = (right - left).total_seconds()
+        if first is None or last is None or not 0 < seconds <= max_gap_seconds:
+            intervals.clear()
+            area = 0.0
+            continue
+        full = (first + last) / 2 * seconds
+        intervals.append((left, right, first, last, full))
+        area += full
+        boundary = right - window
+        while intervals and intervals[0][1] <= boundary:
+            area -= intervals.popleft()[4]
+        left, rightmost, first, last, _ = intervals[0]
+        if left <= boundary:
+            excess = (boundary - left).total_seconds()
+            on_boundary = first + (last - first) * excess / (rightmost - left).total_seconds()
+            averages[right] = (area - (first + on_boundary) / 2 * excess) / window_seconds
+    return averages
+
+
+def load_duration_points(samples, max_points=60):
+    """Duration-weighted ranks over covered, adjacent samples only."""
+    weights = [0.0] * len(samples)
+    for i, (a, b) in enumerate(zip(samples, samples[1:])):
+        duration = (b[0] - a[0]).total_seconds()
+        if a[1] is not None and b[1] is not None and 0 < duration <= 120:
+            weights[i] += duration / 2
+            weights[i + 1] += duration / 2
+    ordered = sorted(((row[1], row[2], weight) for row, weight in zip(samples, weights) if weight),
+                     key=lambda row: row[0], reverse=True)
+    count = min(len(ordered), max_points)
+    if count < 2:
+        return []
+    total = sum(row[2] for row in ordered)
+    index = 0
+    cumulative = ordered[0][2]
+    points = []
+    for rank in range(count):
+        fraction = rank / (count - 1)
+        while index + 1 < len(ordered) and cumulative < fraction * total:
+            index += 1
+            cumulative += ordered[index][2]
+        if rank == count - 1:
+            index = len(ordered) - 1
+        p, s, _ = ordered[index]
+        points.append({'percent_time': 100 * fraction, 'power_kw': p, 'apparent_power_kva': s})
+    return points
+
+
+def equivalent_power_factor(active, reactive):
+    active, reactive = D(active), D(reactive)
+    if active < 0 or not (active or reactive):
+        return None
+    return active / (active * active + reactive * reactive).sqrt()
+
+
+def subscribed_power_curve(peak_kva, premium, *, existing_kva=None):
+    """Monthly charges on the supplied premium's tax basis."""
+    peak_kva, premium = D(peak_kva), D(premium)
+    candidates = {peak_kva * D(percent) / 100 for percent in range(50, 151, 5)}
+    if existing_kva is not None:
+        candidates.add(D(existing_kva))
+    curve = []
+    for candidate in sorted(candidates):
+        config = {'subscribed_kva': candidate, 'annual_kva_premium': premium,
+                  'fixed_monthly': 0, 'exceedance_method': 'course'}
+        charges = contractual_charges(config, 1, demand_kva=peak_kva, demand_verified=True)
+        curve.append({'subscribed_kva': candidate, 'monthly_subscription_mad': charges['subscription'],
+                      'monthly_exceedance_mad': charges['exceedance'],
+                      'total_monthly_mad': charges['subscription'] + charges['exceedance']})
+    optimal = min(curve, key=lambda point: (point['total_monthly_mad'], abs(point['subscribed_kva'] - peak_kva)))
+    return {'curve': curve, 'optimal_kva': optimal['subscribed_kva']}

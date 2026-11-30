@@ -11,6 +11,7 @@ from contextlib import contextmanager, closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from .engine import CASA, UTC, parse_time
+from .models import DEFAULT_CO2_FACTOR, DEFAULT_OPERATING_DAYS, DEFAULT_OPERATING_START, DEFAULT_OPERATING_END
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get('ENERGY_DATA_DIR', str(ROOT/'data')))
@@ -19,6 +20,7 @@ LOCK = threading.RLock()
 LOGGER = logging.getLogger(__name__)
 _next_raw_prune = {}
 BLOCKS = ('currents', 'voltage_ll', 'voltage_ln', 'power', 'energy', 'frequency', 'power_factor', 'demand')
+READING_COLUMNS = 'mode,timestamp,energy_at,imported,exported,p,q,s,pf,quality,raw'
 
 
 @contextmanager
@@ -37,6 +39,11 @@ def connect():
         con.close()
 
 
+def tariff_audit_defaults():
+    return {'operating_days': list(DEFAULT_OPERATING_DAYS), 'operating_start_minute': DEFAULT_OPERATING_START,
+            'operating_end_minute': DEFAULT_OPERATING_END, 'co2_kg_per_kwh': str(DEFAULT_CO2_FACTOR)}
+
+
 def default_tariff():
     return {'effective_at': '2020-01-01T00:00:00+00:00', 'provider': 'Fournisseur à confirmer',
             'contract': 'Contrat ENSAM à renseigner', 'source': 'Jeu de démonstration pédagogique : montants et horaires fictifs, sans valeur contractuelle.',
@@ -44,6 +51,7 @@ def default_tariff():
             'prices_include_vat': False, 'vat_rate': '0', 'fixed_monthly': '0',
             'fixed_allocation': 'Aucune charge partagée imputée', 'subscribed_kva': None,
             'annual_kva_premium': None, 'exceedance_method': 'disabled', 'pf_method':'disabled', 'pf_threshold':'0.9',
+            **tariff_audit_defaults(),
             'seasons': [{'name':'Calendrier de démonstration', 'start':'01-01','end':'12-31', 'periods':[
                 {'code':'HC','start_minute':0,'end_minute':420},
                 {'code':'HPL','start_minute':420,'end_minute':1080},
@@ -52,7 +60,7 @@ def default_tariff():
 
 
 def init_db():
-    with connect() as con:
+    with LOCK, connect() as con:
         con.executescript('''
         CREATE TABLE IF NOT EXISTS readings (
           mode TEXT NOT NULL, timestamp TEXT NOT NULL, energy_at TEXT,
@@ -63,7 +71,15 @@ def init_db():
           effective_at TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, config TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, report TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS activity_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, activity_date TEXT NOT NULL, label TEXT NOT NULL,
+          quantity REAL NOT NULL, unit TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ix_activity_date ON activity_logs(activity_date);
         ''')
+        con.execute('BEGIN IMMEDIATE')
+        columns = {column['name'] for column in con.execute('PRAGMA table_info(readings)')}
+        if 'reactive_imported' not in columns:
+            con.execute('ALTER TABLE readings ADD COLUMN reactive_imported REAL')
         if not con.execute('SELECT 1 FROM tariff_versions').fetchone():
             config = default_tariff()
             con.execute('INSERT INTO tariff_versions(effective_at,created_at,config) VALUES(?,?,?)',
@@ -79,7 +95,7 @@ def admin_secret():
 
 def versions():
     with connect() as con:
-        configs = [dict(json.loads(r['config']), id=r['id'], created_at=r['created_at'])
+        configs = [{**tariff_audit_defaults(), **json.loads(r['config']), 'id': r['id'], 'created_at': r['created_at']}
                    for r in con.execute('SELECT * FROM tariff_versions')]
     # Existing databases may still contain the original version with a Z suffix.
     return sorted(configs, key=lambda config: parse_time(config['effective_at']))
@@ -143,7 +159,7 @@ def seed_demo(days=60):
             previous_p = p
             t += timedelta(minutes=1)
         if batch:
-            con.executemany('INSERT OR IGNORE INTO readings VALUES(?,?,?,?,?,?,?,?,?,?,?)',batch)
+            con.executemany(f'INSERT OR IGNORE INTO readings ({READING_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?)',batch)
         return len(batch)
 
 
@@ -164,12 +180,13 @@ def latest(mode):
         blocks = {name: {'status': 'missing', 'age_seconds': None, 'last_read_at': None} for name in BLOCKS}
         for name, available, read_at in (
             ('power', any(value is not None for value in (p, q, s)), None),
-            ('energy', r['imported'] is not None or r['exported'] is not None, r['energy_at']),
+            ('energy', any(r[key] is not None for key in ('imported', 'exported', 'reactive_imported')), r['energy_at']),
             ('power_factor', pf is not None, None),
         ):
             if available:
                 age = (parse_time(r['timestamp']) - parse_time(read_at)).total_seconds() if read_at else None
                 blocks[name] = {'status': 'fresh', 'age_seconds': age, 'last_read_at': read_at}
+        values['imported_reactive_energy_kvarh'] = r['reactive_imported']
         return {'schema_version': 1, 'department': 'forge_foundry', 'timestamp': r['timestamp'],
                 'quality': 'incomplete' if r['quality'] == 'incomplete' else 'partial',
                 'source': {'device': 'Schneider PowerLogic PM5110', 'protocol': 'Modbus RTU',
@@ -251,7 +268,8 @@ def ingest(snapshot):
         return value
     energy_at = blocks.get('energy',{}).get('last_read_at')
     energy = number('imported_energy_kwh','energy',True)
-    if energy is not None:
+    reactive = number('imported_reactive_energy_kvarh','energy',True)
+    if energy is not None or reactive is not None:
         if not energy_at:
             raise ValueError('Horodatage du bloc énergie requis.')
         et = parse_time(energy_at)
@@ -265,17 +283,18 @@ def ingest(snapshot):
         raise ValueError('Facteur de puissance hors limites.')
     row=('live',t.isoformat(),energy_at,energy,number('exported_energy_kwh','energy',True),
          number('active_power_total_kw','power'),number('reactive_power_total_kvar','power'),
-         number('apparent_power_total_kva','power',True),pf,snapshot['quality'],json.dumps(snapshot))
+         number('apparent_power_total_kva','power',True),pf,snapshot['quality'],json.dumps(snapshot),reactive)
     with LOCK, connect() as con:
-        prev=con.execute("SELECT energy_at,imported FROM readings WHERE mode='live' AND imported IS NOT NULL ORDER BY energy_at DESC LIMIT 1").fetchone()
+        prev=con.execute("SELECT energy_at FROM readings WHERE mode='live' AND energy_at IS NOT NULL ORDER BY energy_at DESC LIMIT 1").fetchone()
         if con.execute("SELECT 1 FROM readings WHERE mode='live' AND (timestamp=? OR (energy_at IS NOT NULL AND energy_at=?))",(row[1],energy_at)).fetchone():
             con.execute('INSERT INTO events(timestamp,kind,detail) VALUES(?,?,?)',(now.isoformat(),'duplicate','Échantillon ignoré'))
             return {'inserted':False,'reason':'duplicate'}
         if prev and energy_at and parse_time(energy_at)<=parse_time(prev['energy_at']):
             raise ValueError('Mesure reçue hors ordre: importer les historiques séparément.')
-        if prev and energy is not None and energy<prev['imported']:
+        prior_active = con.execute("SELECT imported FROM readings WHERE mode='live' AND imported IS NOT NULL ORDER BY energy_at DESC LIMIT 1").fetchone() if energy is not None else None
+        if prior_active and energy<prior_active['imported']:
             con.execute('INSERT INTO events(timestamp,kind,detail) VALUES(?,?,?)',(now.isoformat(),'reset','Index décroissant: intervalle exclu'))
-        con.execute('INSERT INTO readings VALUES(?,?,?,?,?,?,?,?,?,?,?)',row)
+        con.execute(f'INSERT INTO readings ({READING_COLUMNS},reactive_imported) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',row)
     maybe_prune_raw_snapshots()
     return {'inserted':True}
 
@@ -299,7 +318,7 @@ def report_revision(mode, start, end):
 def rows(mode,start,end):
     with connect() as con:
         # Include bracketing readings for explicitly flagged boundary interpolation.
-        fields='timestamp, energy_at, imported, p, q, s, pf'
+        fields='timestamp, energy_at, imported, p, q, s, pf, reactive_imported'
         previous=con.execute(f'SELECT {fields} FROM readings WHERE mode=? AND energy_at<? AND imported IS NOT NULL ORDER BY energy_at DESC LIMIT 1',(mode,start.isoformat())).fetchone()
         selected=con.execute(f'SELECT {fields} FROM readings WHERE mode=? AND timestamp>=? AND timestamp<=? ORDER BY timestamp',(mode,start.isoformat(),(end+timedelta(minutes=2)).isoformat())).fetchall()
         unique={r['timestamp']:dict(r) for r in ([previous] if previous else [])+selected}
@@ -310,6 +329,30 @@ def metadata(mode):
     with connect() as con:
         r=con.execute('SELECT COUNT(*) count, MIN(timestamp) first, MAX(timestamp) last FROM readings WHERE mode=?',(mode,)).fetchone()
     return dict(r)
+
+
+def list_activities(start_date=None, end_date=None):
+    with connect() as con:
+        return [dict(row) for row in con.execute('''
+            SELECT id, activity_date, label, quantity, unit, created_at FROM activity_logs
+            WHERE activity_date BETWEEN ? AND ? ORDER BY activity_date, id
+        ''', (start_date.isoformat() if start_date else '0001-01-01',
+              end_date.isoformat() if end_date else '9999-12-31'))]
+
+
+def add_activity(activity):
+    row = dict(activity, created_at=datetime.now(UTC).isoformat())
+    with LOCK, connect() as con:
+        cursor = con.execute('''
+            INSERT INTO activity_logs (activity_date, label, quantity, unit, created_at)
+            VALUES (:activity_date, :label, :quantity, :unit, :created_at)
+        ''', row)
+        return dict(row, id=cursor.lastrowid)
+
+
+def delete_activity(activity_id):
+    with LOCK, connect() as con:
+        return con.execute('DELETE FROM activity_logs WHERE id = ?', (activity_id,)).rowcount == 1
 
 
 def backup(destination):

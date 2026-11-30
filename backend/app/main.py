@@ -1,12 +1,13 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, date, timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from io import BytesIO, StringIO
 import csv
 import hashlib
 import hmac
 from ipaddress import IPv4Address, IPv4Interface
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -17,8 +18,8 @@ from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from . import store, analytics
-from .engine import UTC,CASA,D,parse_time,select_tariff,period_at,money,savings
-from .models import Snapshot,Tariff,ShiftRequest,ComparisonRequest
+from .engine import UTC,CASA,D,parse_time,select_tariff,period_at,money,savings,compensation,payback,subscribed_power_curve
+from .models import ActivityRequest, CompensationRequest, Snapshot, Tariff, ShiftRequest, ComparisonRequest, SubscribedPowerRequest
 from .pdf import make_pdf
 from functools import lru_cache
 
@@ -74,6 +75,12 @@ def admin(request:Request):
     cookie=request.cookies.get('forge_session','')
     if not safe_origin(request) or not (hmac.compare_digest(key,store.admin_secret()) or hmac.compare_digest(cookie,COOKIE)):
         raise HTTPException(403,'Session locale ou clé administrateur requise.')
+
+
+def local_admin(request: Request):
+    if not is_local(request):
+        raise HTTPException(403, 'Accès administrateur local requis.')
+    admin(request)
 
 
 @app.middleware('http')
@@ -160,7 +167,12 @@ def dashboard(mode:str='demo',start_date:date|None=None,end_date:date|None=None,
     now=datetime.now(UTC).replace(second=0,microsecond=0)
     snapshot=store.latest(mode)
     config=select_tariff(store.versions(),now)
-    return {'snapshot':snapshot,'selected':analytics.report(mode,start,end,heatmap=heatmap),
+    diagnostics = analytics.snapshot_diagnostics(snapshot, synthetic=mode == 'demo')
+    selected = analytics.report(mode,start,end,heatmap=heatmap)
+    latest_insights = analytics.diagnostic_insights(diagnostics)
+    if latest_insights:
+        selected = {**selected, 'audit_insights': analytics.ranked_insights([*selected['audit_insights'], *latest_insights])}
+    return {'snapshot':snapshot,'selected':selected,'diagnostics':diagnostics,
             'minute_series':analytics.report(mode,start,end,minute=True)['series'] if minute else None,
             'today':analytics.report(mode,day_start,now) if summary else None,
             'month':analytics.report(mode,month_start,now) if summary else None,
@@ -218,6 +230,61 @@ def shift(payload:ShiftRequest):
     net=delta/(1+D(config['vat_rate'])) if config['prices_include_vat'] else delta
     return {'energy_kwh':payload.energy_kwh,'savings_net_mad':money(net),'savings_total_mad':money(net*(1+D(config['vat_rate']))),
             'version_id':config['id'],'synthetic':config['synthetic'],'scope':'Charges d’énergie uniquement; demande, pénalités et contraintes de production exclues.'}
+
+
+@app.post('/api/optimize/compensation')
+def simulate_compensation(payload: CompensationRequest):
+    result = compensation(payload.p_kw, payload.initial_pf, payload.target_pf)
+    if not all(math.isfinite(result[key]) for key in ('qc_kvar', 's_before_kva', 's_after_kva')):
+        raise HTTPException(422, 'Les paramètres électriques sont hors limites.')
+    try:
+        capex = None if payload.capex_mad_per_kvar is None else D(result['qc_kvar']) * payload.capex_mad_per_kvar
+        annual_savings = payload.annual_savings_mad
+        payback_years = payback(capex, annual_savings) if capex is not None and annual_savings is not None else None
+        rounded_capex = money(capex) if capex is not None else None
+        if any(value is not None and not math.isfinite(float(value)) for value in (annual_savings, payback_years)):
+            raise HTTPException(422, 'Les montants de la simulation sont hors limites.')
+    except DecimalException:
+        raise HTTPException(422, 'Les montants de la simulation sont hors limites.') from None
+    return {**result, 'capex_mad': rounded_capex, 'annual_savings_mad': annual_savings,
+            'payback_years': payback_years, 'indicative': True,
+            'note': 'Estimation théorique à partir du facteur de déplacement. Vérifier les harmoniques et la résonance avant dimensionnement. Le retour simple repose sur l’économie annuelle saisie.'}
+
+
+@app.post('/api/optimize/subscribed-power')
+def simulate_subscribed_power(payload: SubscribedPowerRequest):
+    config = select_tariff(store.versions(), datetime.now(UTC))
+    premium = payload.annual_kva_premium
+    amount_basis = 'supplied_premium'
+    if premium is None:
+        if config is None or config['annual_kva_premium'] is None:
+            raise HTTPException(422, 'Renseignez une prime annuelle en MAD par kVA et par an.')
+        premium = D(config['annual_kva_premium'])
+        amount_basis = 'TTC' if config['prices_include_vat'] else 'HT'
+    existing_kva = config['subscribed_kva'] if config else None
+    result = subscribed_power_curve(payload.peak_kva, premium, existing_kva=existing_kva)
+    return {**result, 'annual_kva_premium': premium, 'peak_kva': payload.peak_kva,
+            'indicative': True, 'amount_basis': amount_basis,
+            'note': 'Scénario mensuel sur une pointe supposée constante. Les montants suivent la base fiscale de la prime saisie. Vérifier les conditions du contrat avant de modifier la puissance souscrite.'}
+
+
+@app.get('/api/activities')
+def activities(start_date: date | None = None, end_date: date | None = None):
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(422, 'La date de début doit précéder ou égaler la date de fin.')
+    return {'activities': store.list_activities(start_date, end_date)}
+
+
+@app.post('/api/activities', status_code=201, dependencies=[Depends(local_admin)])
+def create_activity(payload: ActivityRequest):
+    return store.add_activity(payload.model_dump(mode='json'))
+
+
+@app.delete('/api/activities/{activity_id}', status_code=204, dependencies=[Depends(local_admin)])
+def remove_activity(activity_id: int):
+    if not 0 < activity_id <= 2**63 - 1 or not store.delete_activity(activity_id):
+        raise HTTPException(404, 'Activité introuvable.')
+    return Response(status_code=204)
 
 
 @app.post('/api/compare')

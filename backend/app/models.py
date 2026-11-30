@@ -1,8 +1,15 @@
 """Public configuration and ingestion contracts. Values retain their physical units."""
 from datetime import datetime, date
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
+
+
+DEFAULT_OPERATING_DAYS = (0, 1, 2, 3, 4)
+DEFAULT_OPERATING_START = 480
+DEFAULT_OPERATING_END = 1110
+DEFAULT_CO2_FACTOR = Decimal('0.68')
+Weekday = Annotated[int, Field(strict=True, ge=0, le=6)]
 
 
 class Period(BaseModel):
@@ -49,6 +56,10 @@ class Tariff(BaseModel):
     exceedance_method: Literal['disabled', 'course'] = 'disabled'
     pf_method: Literal['disabled', 'course'] = 'disabled'
     pf_threshold: Decimal = Field(default=Decimal('0.9'), gt=0, le=1)
+    operating_days: list[Weekday] = Field(default_factory=lambda: list(DEFAULT_OPERATING_DAYS), min_length=1, max_length=7)
+    operating_start_minute: int = Field(default=DEFAULT_OPERATING_START, strict=True, ge=0, lt=1440)
+    operating_end_minute: int = Field(default=DEFAULT_OPERATING_END, strict=True, gt=0, le=1440)
+    co2_kg_per_kwh: Decimal = Field(default=DEFAULT_CO2_FACTOR, ge=0)
     seasons: list[Season] = Field(min_length=1, max_length=12)
 
     @field_validator('effective_at')
@@ -69,6 +80,10 @@ class Tariff(BaseModel):
 
     @model_validator(mode='after')
     def valid_year(self):
+        if len(set(self.operating_days)) != len(self.operating_days):
+            raise ValueError('Les jours d’activité doivent être uniques.')
+        if self.operating_start_minute >= self.operating_end_minute:
+            raise ValueError('L’heure de fin d’activité doit suivre l’heure de début.')
         d = date(2024, 1, 1)
         from datetime import timedelta
         while d.year == 2024:
@@ -120,3 +135,32 @@ class ComparisonRequest(BaseModel):
     equivalent_conditions: bool = False
     baseline_production: Decimal | None = Field(default=None, gt=0)
     after_production: Decimal | None = Field(default=None, gt=0)
+
+
+class CompensationRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    p_kw: float = Field(ge=0, le=100000)
+    initial_pf: float = Field(gt=0, le=1)
+    target_pf: float = Field(default=0.92, gt=0, le=1)
+    capex_mad_per_kvar: Decimal | None = Field(default=None, ge=0)
+    annual_savings_mad: Decimal | None = Field(default=None, ge=0)
+
+    @model_validator(mode='after')
+    def valid_target(self):
+        if self.target_pf < self.initial_pf:
+            raise ValueError('Le facteur de puissance cible doit atteindre au moins la valeur initiale.')
+        return self
+
+
+class SubscribedPowerRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    peak_kva: Decimal = Field(gt=0, le=100000)
+    annual_kva_premium: Decimal | None = Field(default=None, ge=0, le=100000)
+
+
+class ActivityRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, allow_inf_nan=False)
+    activity_date: date
+    label: str = Field(min_length=1, max_length=150)
+    quantity: float = Field(gt=0)
+    unit: str = Field(min_length=1, max_length=40)
