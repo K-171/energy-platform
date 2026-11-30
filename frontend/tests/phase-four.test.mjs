@@ -175,3 +175,18 @@ test('api() sends DELETE with the local header, handles 204 and reports 403 stat
   assert.equal(calls[4].init.method, 'GET');
   assert.deepEqual(calls[4].init.headers, {});
 });
+
+test('chart axes use clean steps and donut shares always add up to 100 %', async () => {
+  const { niceAxis, roundedShares } = await load('auditPresentation');
+  assert.deepEqual(niceAxis(0, 732), { min: 0, max: 800, ticks: [0, 200, 400, 600, 800], step: 200, digits: 0 });
+  assert.deepEqual(niceAxis(0, 33.1).ticks, [0, 10, 20, 30, 40]);
+  assert.deepEqual(niceAxis(0, 9).ticks, [0, 2.5, 5, 7.5, 10]);
+  assert.equal(niceAxis(0, 9).digits, 1);
+  const signed = niceAxis(-8, 12);
+  assert.ok(signed.min <= -8 && signed.max >= 12 && signed.ticks.includes(0));
+  assert.deepEqual(niceAxis(0, 0, 1).ticks, [0, 0.25, 0.5, 0.75, 1]);
+  assert.equal(niceAxis(0, 0.0003, 0.0004).digits, 4);
+  assert.deepEqual(roundedShares([286.6, 3155, 281.9]), [8, 85, 7]);
+  assert.equal(roundedShares([1, 1, 1]).reduce((a, b) => a + b), 100);
+  assert.deepEqual(roundedShares([0, 0, 0]), [0, 0, 0]);
+});

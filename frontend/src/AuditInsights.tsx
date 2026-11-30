@@ -12,13 +12,19 @@ const categories:Record<string,{label:string;icon:typeof Zap}>={
  electrical:{label:'Réseau & mesure',icon:Zap},
 };
 
-function Extras({item}:{item:AuditInsight}){
+/** One metric strip per card (always rendered, so rows line up across columns). */
+function Metrics({item}:{item:AuditInsight}){
+ const savings=num(item.estimated_annual_savings_mad);
  const chips:string[]=[];
  const shifted=num(item.shifted_energy_kwh),period=num(item.estimated_period_savings_mad),qc=num(item.qc_kvar);
+ if(qc!==null)chips.push(`Qc théorique ≈ ${format(qc,1)} kvar`);
  if(shifted!==null)chips.push(`≈ ${format(shifted,0)} kWh déplaçables`);
  if(period!==null)chips.push(`${format(period,2)} MAD sur la période`);
- if(qc!==null)chips.push(`Qc théorique ≈ ${format(qc,1)} kvar`);
- return chips.length?<div className="audit-extras">{chips.map(text=><span key={text}>{text}</span>)}</div>:null;
+ return <div className="audit-metrics">
+   {savings!==null&&savings>0?<span className="saving-badge" title="Économie annuelle estimée, indicative">≈ {format(savings,0)} MAD/an</span>
+     :<span className="saving-badge muted-badge">Économie non chiffrée</span>}
+   {chips.map(text=><span key={text} className="audit-chip">{text}</span>)}
+ </div>;
 }
 
 export default function AuditInsights({insights,onNavigate}:{insights:AuditInsight[]|undefined;onNavigate:(tab:InsightTab)=>void}){
@@ -45,16 +51,14 @@ export default function AuditInsights({insights,onNavigate}:{insights:AuditInsig
      const meta=severityMeta[item.severity]??severityMeta.info;
      const category=categories[item.category]??{label:'Audit',icon:Info};
      const Icon=category.icon;
-     const savings=num(item.estimated_annual_savings_mad);
      return <li key={item.id} className={'audit-item audit-'+item.severity}>
        <div className="audit-item-top">
          <Pill tone={meta.tone}>{meta.label}</Pill>
          <span className="audit-category"><Icon size={13}/>{category.label}</span>
-         {savings!==null&&savings>0&&<span className="saving-badge" title="Économie annuelle estimée, indicative">≈ {format(savings,0)} MAD/an</span>}
        </div>
        <h3>{item.title}</h3>
-       <p>{item.detail}</p>
-       <Extras item={item}/>
+       <p className="audit-detail">{item.detail}</p>
+       <Metrics item={item}/>
        <p className="audit-basis"><Info size={12}/>{item.basis}</p>
        <button type="button" className="audit-action" onClick={()=>onNavigate(item.target_tab)}>
          {targetTabAction[item.target_tab]??'Voir le détail'}<ArrowRight size={14}/>

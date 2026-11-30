@@ -159,6 +159,36 @@ export function niceScale(maximum: number, count = 4) {
   return { max, ticks };
 }
 
+/**
+ * Clean axis for a signed range: step of 1, 2, 2.5 or 5 × 10ⁿ, bounds on whole steps,
+ * and the decimals needed to print every tick. `floor` is the smallest visible span.
+ */
+export function niceAxis(lower: number, upper: number, floor = 1, count = 4) {
+  const low = Math.min(0, lower);
+  const high = Math.max(0, upper, low + floor);
+  const raw = (high - low) / count;
+  const magnitude = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(f => f * magnitude).find(candidate => candidate >= raw * (1 - 1e-9)) ?? 10 * magnitude;
+  const min = step * Math.floor(low / step + 1e-9);
+  const max = step * Math.ceil(high / step - 1e-9);
+  const ticks: number[] = [];
+  for (let i = 0; min + i * step <= max + step / 2; i++) ticks.push(Number((min + i * step).toPrecision(12)));
+  const digits = Math.max(0, -Math.floor(Math.log10(step) + 1e-9) + (Number((step / magnitude).toPrecision(6)) === 2.5 ? 1 : 0));
+  return { min, max, ticks, step, digits };
+}
+
+/** Whole-number percentages that always add up to 100 (largest-remainder method). */
+export function roundedShares(values: number[]) {
+  const total = values.reduce((sum, v) => sum + (v > 0 ? v : 0), 0);
+  if (!(total > 0)) return values.map(() => 0);
+  const exact = values.map(v => (v > 0 ? v : 0) / total * 100);
+  const shares = exact.map(Math.floor);
+  let rest = 100 - shares.reduce((a, b) => a + b, 0);
+  const order = exact.map((v, i) => [v - Math.floor(v), i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (const [, i] of order) { if (rest <= 0) break; shares[i]++; rest--; }
+  return shares;
+}
+
 /** Index of the point closest to an x position, for pointer-driven tooltips. */
 export function nearestIndex(xs: number[], target: number) {
   let best = 0;

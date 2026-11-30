@@ -5,7 +5,7 @@ import type {Tone} from './auditPresentation';
 
 export function CardTitle({eyebrow,title,action}:{eyebrow?:string;title:string;action?:ReactNode}){return <div className="card-head"><div>{eyebrow&&<p className="eyebrow">{eyebrow}</p>}<h2>{title}</h2></div>{action}</div>;}
 export function Notice({children,warning=false}:{children:ReactNode;warning?:boolean}){return <div className={'notice '+(warning?'warning':'')}><Info size={16}/><span>{children}</span></div>;}
-export function Stat({label,value,unit,icon:Icon,detail,dark=false,chip}:{label:string;value:number|null|undefined;unit:string;icon:typeof Zap;detail:string;dark?:boolean;chip?:ReactNode}){return <article className={'stat '+(dark?'stat-dark':'')}><div className="stat-top"><span>{label}</span><span className="stat-icon"><Icon size={18}/></span></div><div className="stat-value">{format(value,unit==='MAD'?2:1)} <small>{unit}</small></div><p>{detail}</p>{chip&&<div className="stat-chips">{chip}</div>}</article>;}
+export function Stat({label,value,unit,icon:Icon,detail,dark=false,chip,digits}:{label:string;value:number|null|undefined;unit:string;icon:typeof Zap;detail:string;dark?:boolean;chip?:ReactNode;digits?:number}){return <article className={'stat '+(dark?'stat-dark':'')}><div className="stat-top"><span>{label}</span><span className="stat-icon"><Icon size={18}/></span></div><div className="stat-value">{format(value,digits??(unit==='MAD'?2:1))} <small>{unit}</small></div><p>{detail}</p>{chip&&<div className="stat-chips">{chip}</div>}</article>;}
 
 /** Small coloured status label. */
 export function Pill({tone='neutral',children,title}:{tone?:Tone;children:ReactNode;title?:string}){

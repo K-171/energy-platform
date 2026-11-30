@@ -4,13 +4,17 @@ import type {Tariff,TariffSimulation as Simulation} from './api';
 import {num,pfBasisMeta} from './auditPresentation';
 import {CardTitle,Pill} from './ui';
 
-const ENABLE_HINT=' Pour la simuler, activez la « formule du cours » dans Paramètres & tarifs, si le contrat la prévoit.';
+/** Why an amount is missing; `disabled` means the contractual rule is switched off in the tariff. */
 function penaltyReason(tariff:Tariff|null){
- return tariff?.pf_method==='course'?'Facteur de puissance ou base de calcul indisponible sur la période.':'Règle de pénalité PF désactivée dans le tarif actuel.'+ENABLE_HINT;
+ return tariff?.pf_method==='course'?{text:'Facteur de puissance ou base de calcul indisponible sur la période.',disabled:false}:{text:'Règle désactivée dans le tarif actuel.',disabled:true};
 }
 function exceedanceReason(tariff:Tariff|null){
- if(tariff?.exceedance_method!=='course')return 'Règle de dépassement désactivée dans le tarif actuel.'+ENABLE_HINT;
- return tariff.subscribed_kva==null?'Puissance souscrite non configurée.':'Pointe apparente sur 10 min indisponible.';
+ if(tariff?.exceedance_method!=='course')return {text:'Règle désactivée dans le tarif actuel.',disabled:true};
+ return {text:tariff.subscribed_kva==null?'Puissance souscrite non configurée.':'Pointe apparente sur 10 min indisponible.',disabled:false};
+}
+
+function Missing({reason,onSettings}:{reason:{text:string;disabled:boolean};onSettings?:()=>void}){
+ return <p>{reason.text}{reason.disabled&&onSettings&&<button type="button" className="settings-link" onClick={onSettings}>Activer dans Paramètres <ArrowRight size={12}/></button>}</p>;
 }
 
 function PfGauge({pf,threshold}:{pf:number|null;threshold:number}){
@@ -25,7 +29,7 @@ function PfGauge({pf,threshold}:{pf:number|null;threshold:number}){
  </div>;
 }
 
-export default function TariffSimulationCard({simulation,tariff,invoiceTotal}:{simulation:Simulation|undefined;tariff:Tariff|null;invoiceTotal:number}){
+export default function TariffSimulationCard({simulation,tariff,invoiceTotal,onSettings}:{simulation:Simulation|undefined;tariff:Tariff|null;invoiceTotal:number;onSettings?:()=>void}){
  if(!simulation)return null;
  const pf=num(simulation.equivalent_pf),threshold=num(tariff?.pf_threshold)??0.9;
  const basis=pfBasisMeta(simulation.pf_basis);
@@ -48,12 +52,12 @@ export default function TariffSimulationCard({simulation,tariff,invoiceTotal}:{s
      <div className="simulation-amount">
        <small>Pénalité PF simulée</small>
        <strong>{penalty===null?'Non simulée':<>{format(penalty,2)}<span> MAD {simulation.amount_basis}</span></>}</strong>
-       <p>{penalty===null?penaltyReason(tariff):penalty===0?'PF équivalent au-dessus du seuil : aucune pénalité.':'Formule du cours : 2 × (seuil − PF) × base énergie et puissance HT.'}</p>
+       {penalty===null?<Missing reason={penaltyReason(tariff)} onSettings={onSettings}/>:<p>{penalty===0?'PF équivalent au-dessus du seuil : aucune pénalité.':'Formule du cours : 2 × (seuil − PF) × base énergie et puissance HT.'}</p>}
      </div>
      <div className="simulation-amount">
        <small>Dépassement de puissance simulé</small>
        <strong>{exceedance===null?'Non simulé':<>{format(exceedance,2)}<span> MAD {simulation.amount_basis}</span></>}</strong>
-       <p>{exceedance===null?exceedanceReason(tariff):exceedance===0?'Pointe 10 min sous la puissance souscrite.':'1,5 × prime mensuelle × kVA au-delà de la puissance souscrite.'}</p>
+       {exceedance===null?<Missing reason={exceedanceReason(tariff)} onSettings={onSettings}/>:<p>{exceedance===0?'Pointe 10 min sous la puissance souscrite.':'1,5 × prime mensuelle × kVA au-delà de la puissance souscrite.'}</p>}
      </div>
    </div>
    <div className="separation-banner"><Scale size={16}/><span>Ces montants sont <strong>indicatifs</strong> et ne sont <strong>jamais ajoutés</strong> au total calculé de {format(invoiceTotal,2)} MAD.</span></div>

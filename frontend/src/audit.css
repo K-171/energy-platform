@@ -340,3 +340,47 @@ tr:first-child .rank { background: var(--forest); color: #e3f3d8; }
   .simulation-pf-value strong { font-size: 27px; }
   .section-title { font-size: 16px; margin-top: 26px; }
 }
+
+
+/* ---------- Polish pass ---------- */
+/* Cost curve: the SVG is drawn on 900 units but rendered narrower, so text is sized up to stay legible. */
+.cost-curve .curve-axis { font-size: 14px; }
+.cost-curve .curve-label { font-size: 14px; }
+.cost-curve .curve-label.curve-optimal { font-size: 15px; }
+
+/* Audit cards: every card spans the same six subgrid rows, so pills, titles, details,
+   metric strips, bases and links line up across columns. */
+.audit-list { row-gap: 14px; }
+.audit-item { display: grid; grid-template-rows: subgrid; grid-row: span 6; row-gap: 9px; align-content: start; }
+.audit-item h3, .audit-item > p, .audit-metrics, .audit-item .audit-basis { margin: 0; }
+.audit-item .audit-action { margin-top: 0; padding-top: 2px; align-self: end; }
+.audit-metrics { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; align-self: start; padding: 9px 0; border-top: 1px dashed #e3e9de; border-bottom: 1px dashed #e3e9de; }
+.audit-metrics .saving-badge { margin-left: 0; }
+.saving-badge.muted-badge { color: #7b8a73; background: #f4f6f1; border-color: var(--line); font-weight: 550; }
+.audit-chip { font-size: 10.5px; font-weight: 550; color: #4c6a4e; background: #f3f6ee; border: 1px solid #e5ebdd; padding: 3px 7px; border-radius: 5px; white-space: nowrap; }
+
+/* Compensation tiles: both kVA values always readable. */
+.result-grid .metric strong { font-size: clamp(16px, 1.45vw, 20px); overflow: visible; text-overflow: clip; letter-spacing: -.4px; }
+
+/* Diagnostics */
+.nowrap { white-space: nowrap; }
+.screening .pill { padding: 3px 7px; font-size: 10.5px; }
+.diag-panel.commissioning-panel { justify-content: space-between; }
+.diag-panel.commissioning-panel .diag-note { margin-top: 0; }
+
+/* Comparison form on two columns */
+.comparison-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
+.comparison-grid > .checkbox-label, .comparison-grid > small, .comparison-grid > div { grid-column: 1 / -1; }
+fieldset.comparison-grid { border: 0; padding: 0; margin: 0; min-width: 0; }
+
+/* Penalty empty state and automatic shift result */
+.settings-link { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--forest-2); }
+.settings-link:hover { text-decoration: underline; }
+.auto-note { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #6c8158; }
+.saving-card { transition: opacity .2s ease; }
+.saving-card.is-busy { opacity: .75; }
+
+@media (max-width: 600px) {
+  .comparison-grid { grid-template-columns: 1fr; }
+  .audit-item { grid-row: auto; grid-template-rows: none; display: flex; }
+}

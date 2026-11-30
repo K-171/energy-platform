@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { Point, format, localHour } from './api';
 import { chartBuckets } from './chartData';
+import { niceAxis } from './auditPresentation';
 
 const metrics = {
   power_kw: { label: 'la puissance active', unit: 'kW', digits: 1, minuteDigits: 2 },
@@ -12,6 +13,8 @@ const metrics = {
   cost_mad: { label: 'la dépense estimée', unit: 'MAD', digits: 2, minuteDigits: 4 },
 } as const;
 type Metric = keyof typeof metrics;
+
+const PLOT_LEFT = 58, PLOT_RIGHT = 846, PLOT_WIDTH = PLOT_RIGHT - PLOT_LEFT;
 
 export const chartHourKey = (timestamp: string) => timestamp.slice(0, 13) + timestamp.slice(19);
 
@@ -38,11 +41,12 @@ export default function Chart({ points, metric = 'power_kw', bars = false, minut
   const measured = values.filter((value): value is number => value !== null);
   const selectedMetric = metrics[metric];
   const digits = minute ? selectedMetric.minuteDigits : selectedMetric.digits;
-  const upper = Math.max(0, ...measured);
-  const lower = Math.min(0, ...measured);
-  const max = Math.max(upper * 1.16, minute ? 4 * 10 ** -digits : 1.16);
-  const min = lower * 1.16;
-  const x = (i: number) => 52 + i * 800 / Math.max(1, data.length - 1);
+  const axis = niceAxis(Math.min(0, ...measured), Math.max(0, ...measured), minute ? 4 * 10 ** -digits : 1);
+  const { min, max } = axis;
+  // Bars sit centred in equal slots inside the plot area, so none touches the Y labels.
+  const slot = PLOT_WIDTH / Math.max(1, data.length);
+  const x = (i: number) => bars ? PLOT_LEFT + slot * (i + 0.5) : PLOT_LEFT + i * PLOT_WIDTH / Math.max(1, data.length - 1);
+  const barWidth = Math.max(1.5, Math.min(40, slot * 0.62));
   const y = (value: number) => 207 - (value - min) / (max - min) * 175;
   const baseline = y(0);
   const paths: { start: number; end: number; line: string }[] = [];
@@ -68,7 +72,8 @@ export default function Chart({ points, metric = 'power_kw', bars = false, minut
   function trackPointer(event: PointerEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
     const coordinate = (event.clientX - bounds.left) * 900 / bounds.width;
-    setHover(Math.max(0, Math.min(data.length - 1, Math.round((coordinate - 52) * (data.length - 1) / 800))));
+    const index = bars ? Math.floor((coordinate - PLOT_LEFT) / slot) : Math.round((coordinate - PLOT_LEFT) * (data.length - 1) / PLOT_WIDTH);
+    setHover(Math.max(0, Math.min(data.length - 1, index)));
   }
 
   return <>
@@ -91,16 +96,16 @@ export default function Chart({ points, metric = 'power_kw', bars = false, minut
           <stop offset="0%" stopColor="#1c7253" stopOpacity=".17"/>
           <stop offset="100%" stopColor="#1c7253" stopOpacity="0"/>
         </linearGradient></defs>
-        {[0, 1, 2, 3, 4].map(i => <g key={i}>
-          <line x1="52" x2="852" y1={207 - i * 43.75} y2={207 - i * 43.75} stroke="#e8ece7" strokeDasharray={i ? '3 5' : '0'}/>
-          <text x="46" y={211 - i * 43.75} textAnchor="end" className="axis-text">
-            {format(min + (max - min) * i / 4, digits)}
+        {axis.ticks.map(tick => <g key={tick}>
+          <line x1={PLOT_LEFT} x2={PLOT_RIGHT} y1={y(tick)} y2={y(tick)} stroke="#e8ece7" strokeDasharray={tick ? '3 5' : '0'}/>
+          <text x={PLOT_LEFT - 8} y={y(tick) + 4} textAnchor="end" className="axis-text">
+            {format(tick, axis.digits)}
           </text>
         </g>)}
         <text x="14" y="15" className="axis-text">{unit}</text>
         {bars ? values.map((value, i) => value === null ? null :
-          <rect key={data[i].timestamp} x={x(i) - Math.min(20, 300 / data.length)} y={Math.min(y(value), baseline)}
-            width={Math.min(40, 600 / data.length)} height={Math.abs(baseline - y(value))}
+          <rect key={data[i].timestamp} x={x(i) - barWidth / 2} y={Math.min(y(value), baseline)}
+            width={barWidth} height={Math.abs(baseline - y(value))}
             fill={data[i].missing ? '#b9823f' : activeIndex === i ? '#90b67d' : '#246d50'} rx="3"/>
         ) : paths.map(({ start, end, line }) => <g key={data[start].timestamp}>
           {start === end ? <circle cx={x(start)} cy={y(values[start]!)} r="2.5" fill={data[start].missing ? '#b9823f' : '#246d50'}/> : <>
@@ -109,7 +114,7 @@ export default function Chart({ points, metric = 'power_kw', bars = false, minut
           </>}
         </g>)}
         {ticks.map(i => <text key={data[i].timestamp} x={x(i)} y="237" textAnchor="middle" className="axis-text">{label(data[i].timestamp)}</text>)}
-        <rect x="52" y="25" width="800" height="185" fill="transparent"/>
+        <rect x={PLOT_LEFT} y="25" width={PLOT_WIDTH} height="185" fill="transparent"/>
         {activeIndex !== null && <>
           <line x1={x(activeIndex)} x2={x(activeIndex)} y1="25" y2="207" stroke="#74887d" strokeDasharray="3 4"/>
           {activeValue !== null && <circle cx={x(activeIndex)} cy={y(activeValue)} r="5" fill="#246d50" stroke="white" strokeWidth="3"/>}

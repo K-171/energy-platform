@@ -24,9 +24,9 @@ function UnbalanceGauge({label,detail,data,warning,critical}:{label:string;detai
 
 const screeningIcon={green:CheckCircle2,critical:XCircle,amber:AlertTriangle,neutral:MinusCircle};
 
-function Screening({label,range,value}:{label:string;range:string;value:boolean|null|undefined}){
+function Screening({label,range,value}:{label:string;range:[string,string];value:boolean|null|undefined}){
  const meta=screeningMeta(value),Icon=screeningIcon[meta.tone];
- return <li className={'screening screening-'+meta.tone}><Icon size={17}/><div><strong>{label}</strong><small>{range}</small></div><Pill tone={meta.tone}>{meta.label}</Pill></li>;
+ return <li className={'screening screening-'+meta.tone}><Icon size={17}/><div><strong>{label}</strong><small><span className="nowrap">{range[0]}</span> · <span className="nowrap">{range[1]}</span></small></div><Pill tone={meta.tone}>{meta.label}</Pill></li>;
 }
 
 export function DiagnosticsCard({diagnostics}:{diagnostics:Diagnostics|null|undefined}){
@@ -51,13 +51,13 @@ export function DiagnosticsCard({diagnostics}:{diagnostics:Diagnostics|null|unde
      <div className="diag-panel">
        <h3>Dépistage instantané EN 50160</h3>
        <ul className="screening-list">
-         <Screening label="Tensions simples L-N" range="207 – 253 V · 230 V ± 10 %" value={en.voltage_ln_ok}/>
-         <Screening label="Tensions composées L-L" range="360 – 440 V · 400 V ± 10 %" value={en.voltage_ll_ok}/>
-         <Screening label="Fréquence" range="49,5 – 50,5 Hz · 50 Hz ± 1 %" value={en.frequency_ok}/>
+         <Screening label="Tensions simples L-N" range={['207 – 253 V','230 V ± 10 %']} value={en.voltage_ln_ok}/>
+         <Screening label="Tensions composées L-L" range={['360 – 440 V','400 V ± 10 %']} value={en.voltage_ll_ok}/>
+         <Screening label="Fréquence" range={['49,5 – 50,5 Hz','50 Hz ± 1 %']} value={en.frequency_ok}/>
        </ul>
        <p className="diag-note"><strong>Dépistage sur un seul relevé, pas un certificat de conformité.</strong> {en.note}</p>
      </div>
-     <div className="diag-panel">
+     <div className="diag-panel commissioning-panel">
        <h3>Contrôle de mise en service</h3>
        <div className="commissioning">
          <div><small>P mesurée</small><strong>{format(num(c.measured_kw),1)}<span> kW</span></strong></div>

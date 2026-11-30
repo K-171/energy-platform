@@ -21,6 +21,8 @@ export default function CostCurveChart({curve,optimalKva,peakKva,currentKva,basi
  const optimal=num(optimalKva)??minX,peak=num(peakKva)??minX;
  const best=points.reduce((a,b)=>Math.abs(b.kva-optimal)<Math.abs(a.kva-optimal)?b:a);
  const xs=points.map(p=>x(p.kva));
+ // Optimum callout below the point, or above it when it would reach the X-axis ticks.
+ const optimumLabelY=y(best.total)+30<=BOTTOM-8?y(best.total)+30:y(best.total)-18;
  const active=hover===null?null:points[hover];
  const ticks=[0,1,2,3,4].map(i=>minX+spanX*i/4);
  function track(event:PointerEvent<SVGSVGElement>){
@@ -32,19 +34,19 @@ export default function CostCurveChart({curve,optimalKva,peakKva,currentKva,basi
      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Coût mensuel selon la puissance souscrite, minimum à ${format(optimal,1)} kVA`}
        onPointerMove={track} onPointerDown={track} onPointerLeave={()=>setHover(null)} onPointerCancel={()=>setHover(null)}>
        {scale.ticks.map(t=><g key={t}><line x1={LEFT} x2={RIGHT} y1={y(t)} y2={y(t)} stroke="#e8ece7" strokeDasharray={t?'3 5':undefined}/>
-         <text x={LEFT-8} y={y(t)+4} textAnchor="end" className="axis-text">{format(t,0)}</text></g>)}
-       {ticks.map(t=><text key={t} x={x(t)} y={H-22} textAnchor="middle" className="axis-text">{format(t,0)}</text>)}
-       <text x={RIGHT} y={H-6} textAnchor="end" className="axis-text">Puissance souscrite (kVA)</text>
-       <text x={6} y={12} className="axis-text">MAD / mois</text>
+         <text x={LEFT-8} y={y(t)+5} textAnchor="end" className="axis-text curve-axis">{format(t,0)}</text></g>)}
+       {ticks.map(t=><text key={t} x={x(t)} y={H-26} textAnchor="middle" className="axis-text curve-axis">{format(t,0)}</text>)}
+       <text x={RIGHT} y={H-4} textAnchor="end" className="axis-text curve-axis">Puissance souscrite (kVA)</text>
+       <text x={6} y={14} className="axis-text curve-axis">MAD / mois</text>
        <line x1={x(peak)} x2={x(peak)} y1={TOP} y2={BOTTOM} stroke="#9aa79d" strokeDasharray="3 4"/>
-       <text x={x(peak)+5} y={TOP+10} className="curve-label">Pointe {format(peak,0)} kVA</text>
+       <text x={x(peak)+6} y={TOP+12} className="curve-label">Pointe {format(peak,0)} kVA</text>
        {currentKva!==null&&currentKva>=minX&&currentKva<=maxX&&<g><line x1={x(currentKva)} x2={x(currentKva)} y1={TOP} y2={BOTTOM} stroke="#b4543a" strokeDasharray="7 4"/>
-         <text x={x(currentKva)-5} y={TOP+24} textAnchor="end" className="curve-label curve-current">Actuelle {format(currentKva,0)} kVA</text></g>}
+         <text x={x(currentKva)-6} y={TOP+30} textAnchor="end" className="curve-label curve-current">Actuelle {format(currentKva,0)} kVA</text></g>}
        <path d={path('subscription')} fill="none" stroke="#5f9a74" strokeWidth="2"/>
        <path d={path('exceedance')} fill="none" stroke="#e0a057" strokeWidth="2"/>
        <path d={path('total')} fill="none" stroke="#173f30" strokeWidth="3.2" strokeLinejoin="round"/>
        <circle cx={x(best.kva)} cy={y(best.total)} r="7" fill="#fff" stroke="#155e46" strokeWidth="3"/>
-       <text x={x(best.kva)} y={y(best.total)+24} textAnchor="middle" className="curve-label curve-optimal">Optimum {format(best.kva,1)} kVA</text>
+       <text x={Math.min(RIGHT-90,Math.max(LEFT+90,x(best.kva)))} y={optimumLabelY} textAnchor="middle" className="curve-label curve-optimal">Optimum {format(best.kva,1)} kVA</text>
        <rect x={LEFT} y={TOP} width={plotW} height={plotH} fill="transparent"/>
        {active&&<g pointerEvents="none">
          <line x1={x(active.kva)} x2={x(active.kva)} y1={TOP} y2={BOTTOM} stroke="#74887d" strokeDasharray="3 4"/>

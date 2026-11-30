@@ -35,11 +35,13 @@ function inRange(value:string,min:number,max:number,exclusiveMin=false){const n=
 function ShiftSimulator({tariff,report}:{tariff:Tariff|null;report:Report}){
  const suggested=defaultShiftEnergy(report.periods?.HP);
  const [energy,setEnergy]=useState(suggested),[edited,setEdited]=useState(false),[from,setFrom]=useState('HP'),[to,setTo]=useState('HC');
- const [result,setResult]=useState<{savings_total_mad:number;savings_net_mad:number;scope:string}|null>(null),[error,setError]=useState('');
  useEffect(()=>{if(!edited)setEnergy(suggested);},[suggested,edited]);
- useEffect(()=>{setResult(null);},[energy,from,to,tariff]);
- // Calculating pins the value, so a live refresh of the measured HP energy cannot clear the result.
- async function calculate(){setEdited(true);try{setError('');setResult(await api('/optimize/shift',{energy_kwh:energy,from_period:from,to_period:to}));}catch(e){setError((e as Error).message);}}
+ // Recalculated automatically (debounced), like the compensation and subscribed-power tools.
+ const invalid=inRange(energy,0,1000000)?'':'L’énergie à déplacer doit être comprise entre 0 et 1 000 000 kWh.';
+ const simulation=useSimulation<{savings_total_mad:number;savings_net_mad:number;scope:string}>('/optimize/shift',
+   invalid?null:{energy_kwh:energy.trim(),from_period:from,to_period:to});
+ const result=simulation.result??(simulation.busy?simulation.previous:null);
+ const error=invalid||simulation.error;
  const measured=num(report.periods?.HP)??0;
  return <div className="two-columns">
    <section className="card"><CardTitle eyebrow="DÉCALER SANS CONSOMMER PLUS" title="Simulateur de déplacement de charge"/>
@@ -51,9 +53,9 @@ function ShiftSimulator({tariff,report}:{tariff:Tariff|null;report:Report}){
        <label>Vers<select value={to} onChange={e=>setTo(e.target.value)}>{['HC','HPL','HP'].map(c=><option key={c} value={c}>{periodName[c]}</option>)}</select></label>
      </div>
      <div className="formula-box">Économie = énergie déplacée × (tarif initial − tarif cible)</div>
-     <button className="button primary" onClick={calculate}>Calculer l’économie <ArrowRight size={16}/></button>{error&&<p className="form-error" role="alert">{error}</p>}
+     {error?<p className="form-error" role="alert">{error}</p>:<p className="auto-note"><ArrowRight size={13}/>Résultat recalculé à chaque saisie.</p>}
    </section>
-   <section className="saving-card"><span className="eyebrow">POTENTIEL ESTIMÉ</span><div className="saving-amount">{result?format(result.savings_total_mad,2):'—'}<small>MAD</small></div><h3>{result?Number(result.savings_total_mad)>=0?'d’économie sur l’énergie':'de surcoût sur l’énergie':'À vous de simuler.'}</h3><p>{result?.scope??'Renseignez une énergie et les plages tarifaires pour explorer un premier scénario.'}</p><span className="badge">{tariff?.synthetic?'Tarifs fictifs de démonstration':'Tarifs configurés'} · v{tariff?.id}</span></section>
+   <section className={'saving-card'+(simulation.busy?' is-busy':'')} aria-live="polite"><span className="eyebrow">POTENTIEL ESTIMÉ</span><div className="saving-amount">{result?format(result.savings_total_mad,2):'—'}<small>MAD</small></div><h3>{result?Number(result.savings_total_mad)>=0?'d’économie sur l’énergie':'de surcoût sur l’énergie':'À vous de simuler.'}</h3><p>{result?.scope??'Renseignez une énergie et les plages tarifaires pour explorer un premier scénario.'}</p><span className="badge">{tariff?.synthetic?'Tarifs fictifs de démonstration':'Tarifs configurés'} · v{tariff?.id}</span></section>
  </div>;
 }
 
@@ -124,7 +126,7 @@ function CompensationTool({report,premium}:{report:Report;premium:number|null}){
          <div className="result-hero"><small>Puissance réactive à installer</small><strong>{format(shown.qc_kvar,1)}<span> kvar</span></strong>
            <p>{shown.qc_kvar>0?`Pour passer de cos φ = ${format(Number(pf0),3)} à ${format(Number(pf1),2)}.`:'Le PF initial atteint déjà la cible : aucune compensation nécessaire.'}</p></div>
          <div className="result-grid">
-           <Metric label="Puissance apparente" value={<>{format(before,1)} → {format(after,1)}</>} unit="kVA" detail={reduction!==null&&reduction>0?`−${format(reduction,1)} % de kVA et de courant appelé`:'Inchangée'} tone={reduction&&reduction>0?'green':undefined}/>
+           <Metric label="Puissance apparente (kVA)" value={<>{format(before,1)} → {format(after,1)}</>} detail={reduction!==null&&reduction>0?`−${format(reduction,1)} % de kVA et de courant appelé`:'Inchangée'} tone={reduction&&reduction>0?'green':undefined}/>
            <Metric label="Investissement estimé" value={shown.capex_mad==null?'—':format(num(shown.capex_mad),0)} unit={shown.capex_mad==null?undefined:'MAD'} detail="Qc × coût installé"/>
            <Metric label="Retour simple" value={payback===null?'—':format(payback,1)} unit={payback===null?undefined:payback<2?'an':'ans'} detail={payback===null?'Renseignez une économie annuelle positive.':'Investissement ÷ économie annuelle'} tone={payback!==null?payback<=3?'green':'amber':undefined}/>
          </div>
@@ -254,7 +256,7 @@ export default function Optimization({tariff,report,start,end,canEdit,onActiviti
  const premiumValue=inRange(premium,0,100000)?Number(premium):tariffPremium!==null?Number(tariffPremium):null;
  return <>
    <div className="optimization-hero"><span className="insight-icon"><Leaf size={27}/></span><div><p className="eyebrow">DÉCALER, COMPENSER, DIMENSIONNER</p><h2>Le bon usage, au bon moment.</h2><p>Évaluez les économies d’un déplacement de charge, d’une compensation réactive et d’un ajustement de la puissance souscrite, à partir des mesures de la période.</p></div></div>
-   <ShiftSimulator tariff={tariff} report={report}/>
+   <ShiftSimulator key={'shift-'+(tariff?.id??0)} tariff={tariff} report={report}/>
    <Notice warning>Validez les horaires de production, la disponibilité des machines et l’effet sur la demande maximale avant toute décision. Aucune économie d’énergie active n’est présumée.</Notice>
    <h2 className="section-title">Outils d’ingénierie <span>Simulations indicatives, recalculées à chaque saisie</span></h2>
    <CompensationTool key={'comp-'+start+end} report={report} premium={premiumValue}/>
