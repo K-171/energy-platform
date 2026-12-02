@@ -325,6 +325,38 @@ def rows(mode,start,end):
         return [unique[k] for k in sorted(unique)]
 
 
+READING_FIELDS = 'timestamp, energy_at, imported, p, q, s, pf, reactive_imported'
+
+
+def reading_before(mode, start):
+    """Last indexed reading before the period, used as its left bracket."""
+    with connect() as con:
+        row = con.execute(f'SELECT {READING_FIELDS} FROM readings WHERE mode=? AND energy_at<? '
+                          'AND imported IS NOT NULL ORDER BY energy_at DESC LIMIT 1',
+                          (mode, start.isoformat())).fetchone()
+    return tuple(row) if row else None
+
+
+def closed_revision(mode, start, boundary):
+    """Changes when any reading before the boundary is inserted or removed, even late."""
+    with connect() as con:
+        count, newest = con.execute('SELECT COUNT(*), MAX(rowid) FROM readings WHERE mode=? AND timestamp<?',
+                                    (mode, boundary.isoformat())).fetchone()
+        previous = con.execute('SELECT rowid FROM readings WHERE mode=? AND energy_at<? '
+                               'AND imported IS NOT NULL ORDER BY energy_at DESC LIMIT 1',
+                               (mode, start.isoformat())).fetchone()
+    return count, newest, previous[0] if previous else None
+
+
+def reading_tuples(mode, first, last, *, inclusive=True):
+    """Readings as plain tuples in READING_FIELDS order, sorted by timestamp."""
+    with connect() as con:
+        con.row_factory = None
+        return con.execute(f'SELECT {READING_FIELDS} FROM readings WHERE mode=? AND timestamp>=? '
+                           f'AND timestamp{"<=" if inclusive else "<"}? ORDER BY timestamp',
+                           (mode, first.isoformat(), last.isoformat())).fetchall()
+
+
 def metadata(mode):
     with connect() as con:
         r=con.execute('SELECT COUNT(*) count, MIN(timestamp) first, MAX(timestamp) last FROM readings WHERE mode=?',(mode,)).fetchone()

@@ -180,6 +180,17 @@ def dashboard(mode:str='demo',start_date:date|None=None,end_date:date|None=None,
             'meta':store.metadata(mode),'server_time':datetime.now(UTC).isoformat()}
 
 
+@app.get('/api/live')
+def live_state(mode: str = 'live'):
+    """Latest reading and its diagnostics only; never computes a period report."""
+    source(mode)
+    now = datetime.now(UTC)
+    snapshot = store.latest(mode)
+    config = select_tariff(store.versions(), now)
+    return {'snapshot': snapshot, 'diagnostics': analytics.snapshot_diagnostics(snapshot, synthetic=mode == 'demo'),
+            'current_period': period_at(config, now) if config else None, 'server_time': now.isoformat()}
+
+
 @app.get('/api/report')
 def get_report(mode:str='demo',start_date:date|None=None,end_date:date|None=None):
     source(mode)

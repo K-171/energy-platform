@@ -70,6 +70,13 @@ export type Report={mode:Mode;status:string;start:string;end:string;energy_kwh:n
   production_sec?:ProductionSec;co2_kg?:Num|null;co2_unattributed_kwh?:Num;co2_basis?:string;audit_insights?:AuditInsight[]};
 export type Snapshot={timestamp:string;quality:string;measurements:Record<string,number|string|null>;source:{device:string;measurement_scope:string};block_status:Record<string,{status:string;age_seconds:number|null;last_read_at:string|null}>;missing_required_blocks:string[];unavailable_measurements:string[]};
 export type Dashboard={minute_series?:Point[]|null;snapshot:Snapshot|null;selected:Report;diagnostics?:Diagnostics|null;today:Report|null;month:Report|null;current_period:string|null;current_tariff:Tariff|null;meta:{count:number;first:string|null;last:string|null};server_time:string};
+/** Light telemetry payload of /api/live, polled between full dashboard refreshes. */
+export type LiveState=Pick<Dashboard,'snapshot'|'diagnostics'|'current_period'|'server_time'>;
+/** The most recent of two states, by measurement time. */
+export function newestState<T extends {snapshot:Snapshot|null}>(a:T|null|undefined,b:T|null|undefined):T|null{
+ if(!a?.snapshot||!b?.snapshot)return (a?.snapshot?a:b?.snapshot?b:a??b)??null;
+ return Date.parse(b.snapshot.timestamp)>Date.parse(a.snapshot.timestamp)?b:a;
+}
 export type Method='GET'|'POST'|'DELETE';
 
 /** Error carrying the HTTP status, so views can tell a read-only visitor (403) from a failure. */

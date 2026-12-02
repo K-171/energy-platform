@@ -4,8 +4,9 @@ Energy in kWh, power in kW/kVA/kvar, money in MAD. Financial arithmetic uses
 Decimal and ROUND_HALF_UP at invoice-line level, never binary floats.
 """
 from datetime import datetime, timedelta, timezone
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import deque
+from itertools import accumulate
 from decimal import Decimal, ROUND_HALF_UP
 from math import sqrt, tan, acos, isfinite
 from zoneinfo import ZoneInfo
@@ -38,6 +39,15 @@ def energy_delta(initial, final, *, rollover=None):
     if b < a:
         if rollover is not None and a > D(rollover) * D('.9') and b < D(rollover) * D('.1'):
             return D(rollover) - a + b, 'rollover_verified'
+        return None, 'reset_or_rollover'
+    return b - a, 'ok'
+
+
+def counter_delta(a, b):
+    """energy_delta for two indexes already converted to Decimal."""
+    if not a.is_finite() or not b.is_finite() or a < 0 or b < 0:
+        return None, 'invalid'
+    if b < a:
         return None, 'reset_or_rollover'
     return b - a, 'ok'
 
@@ -100,12 +110,20 @@ def select_tariff(versions, instant):
     return max(eligible, key=lambda v: parse_time(v['effective_at'])) if eligible else None
 
 
+def month_day(text):
+    return int(text[:2]) * 100 + int(text[3:])
+
+
+def season_covers(season, day):
+    first, last = month_day(season['start']), month_day(season['end'])
+    return first <= day <= last if first <= last else day >= first or day <= last
+
+
 def period_at(config, instant):
     local = parse_time(instant).astimezone(CASA)
-    md, minute = local.strftime('%m-%d'), local.hour * 60 + local.minute
+    day, minute = local.month * 100 + local.day, local.hour * 60 + local.minute
     for s in config['seasons']:
-        in_season = s['start'] <= md <= s['end'] if s['start'] <= s['end'] else md >= s['start'] or md <= s['end']
-        if in_season:
+        if season_covers(s, day):
             for p in s['periods']:
                 if p['start_minute'] <= minute < p['end_minute']:
                     return p['code']
@@ -186,29 +204,50 @@ def percentile(values, fraction):
     return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
 
 
-def rolling_power(samples, *, window_seconds=600, max_gap_seconds=120):
-    """Time-weighted trapezoidal mean at observed window endpoints."""
-    window = timedelta(seconds=window_seconds)
-    intervals = deque()
-    area = 0.0
-    averages = {}
-    for (left, first), (right, last) in zip(samples, samples[1:]):
-        seconds = (right - left).total_seconds()
-        if first is None or last is None or not 0 < seconds <= max_gap_seconds:
+class RollingMean:
+    """Resumable time-weighted trapezoidal mean, one observed interval at a time."""
+    __slots__ = ('window', 'window_seconds', 'max_gap_seconds', 'intervals', 'area')
+
+    def __init__(self, window_seconds=600, max_gap_seconds=120):
+        self.window = timedelta(seconds=window_seconds)
+        self.window_seconds, self.max_gap_seconds = window_seconds, max_gap_seconds
+        self.intervals = deque()
+        self.area = 0.0
+
+    def copy(self):
+        other = RollingMean(self.window_seconds, self.max_gap_seconds)
+        other.intervals, other.area = self.intervals.copy(), self.area
+        return other
+
+    def push(self, left, first, right, last, seconds):
+        intervals = self.intervals
+        if first is None or last is None or not 0 < seconds <= self.max_gap_seconds:
             intervals.clear()
-            area = 0.0
-            continue
+            self.area = 0.0
+            return None
         full = (first + last) / 2 * seconds
         intervals.append((left, right, first, last, full))
-        area += full
-        boundary = right - window
+        area = self.area + full
+        boundary = right - self.window
         while intervals and intervals[0][1] <= boundary:
             area -= intervals.popleft()[4]
+        self.area = area
         left, rightmost, first, last, _ = intervals[0]
-        if left <= boundary:
-            excess = (boundary - left).total_seconds()
-            on_boundary = first + (last - first) * excess / (rightmost - left).total_seconds()
-            averages[right] = (area - (first + on_boundary) / 2 * excess) / window_seconds
+        if left > boundary:
+            return None
+        excess = (boundary - left).total_seconds()
+        on_boundary = first + (last - first) * excess / (rightmost - left).total_seconds()
+        return (area - (first + on_boundary) / 2 * excess) / self.window_seconds
+
+
+def rolling_power(samples, *, window_seconds=600, max_gap_seconds=120):
+    """Time-weighted trapezoidal mean at observed window endpoints."""
+    mean = RollingMean(window_seconds, max_gap_seconds)
+    averages = {}
+    for (left, first), (right, last) in zip(samples, samples[1:]):
+        value = mean.push(left, first, right, last, (right - left).total_seconds())
+        if value is not None:
+            averages[right] = value
     return averages
 
 
@@ -222,18 +261,22 @@ def load_duration_points(samples, max_points=60):
             weights[i + 1] += duration / 2
     ordered = sorted(((row[1], row[2], weight) for row, weight in zip(samples, weights) if weight),
                      key=lambda row: row[0], reverse=True)
+    return load_duration_curve(ordered, max_points)
+
+
+def load_duration_curve(ordered, max_points=60):
+    """Ranks of (power, apparent power, weight) rows already sorted by decreasing power."""
     count = min(len(ordered), max_points)
     if count < 2:
         return []
-    total = sum(row[2] for row in ordered)
+    weights = [row[2] for row in ordered]
+    total = sum(weights)
+    cumulative = list(accumulate(weights))
     index = 0
-    cumulative = ordered[0][2]
     points = []
     for rank in range(count):
         fraction = rank / (count - 1)
-        while index + 1 < len(ordered) and cumulative < fraction * total:
-            index += 1
-            cumulative += ordered[index][2]
+        index = min(bisect_left(cumulative, fraction * total, index), len(ordered) - 1)
         if rank == count - 1:
             index = len(ordered) - 1
         p, s, _ = ordered[index]

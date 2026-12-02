@@ -5,19 +5,26 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import logging
+from heapq import merge
 import math
+from operator import itemgetter
 import os
 import threading
 import tzdata
 from . import store
 from .engine import (
-    CASA, D, UTC, allocate_interval, charge_line, compensation, contractual_charges,
-    electrical_check, energy_delta, equivalent_power_factor, load_duration_points, money,
-    parse_time, percentile, period_at, pf_surcharge, rolling_power, specific_energy,
+    CASA, D, RollingMean, UTC, charge_line, compensation, contractual_charges,
+    counter_delta, electrical_check, equivalent_power_factor, load_duration_curve, money,
+    parse_time, percentile, period_at, pf_surcharge, season_covers, specific_energy,
 )
 
 CACHE = OrderedDict()
 CACHE_LOCK = threading.Lock()
+# Accumulator states at a closed civil midnight, shared by every report with the same start.
+CHECKPOINTS = OrderedDict()
+CHECKPOINT_LIMIT = 4
+CHECKPOINT_LOCK = threading.Lock()
+CHECKPOINT_BUILDS = {}
 PENDING = {}
 LOGGER = logging.getLogger(__name__)
 DEFAULT_MAX_FEEDER_KW = D('500.0')
@@ -105,8 +112,9 @@ def annualize(amount, coverage_percent, seconds):
 
 
 def baseload_metrics(off_samples, off_energy, lines, allocated, coverage, seconds):
+    # off_samples is sorted, so percentile() re-sorts in linear time and the count is a bisection.
     standby = percentile(off_samples, 0.10) if len(off_samples) >= 10 else None
-    anomalies = None if standby is None else sum(p > max(2 * standby, standby + 5) for p in off_samples)
+    anomalies = None if standby is None else len(off_samples) - bisect_right(off_samples, max(2 * standby, standby + 5))
     off_kwh = sum(off_energy.values(), D(0))
     cost = total_cost = D(0)
     energy_lines = [line for line in lines if line['energy_kwh'] is not None]
@@ -124,31 +132,24 @@ def baseload_metrics(off_samples, off_energy, lines, allocated, coverage, second
             'annualization_note': 'Projection indicative sur 365 jours, à profil et tarifs constants.'}
 
 
-def demand_metrics(samples, end, average, span_at):
-    rolling_p = rolling_power([(t, p) for t, p, _ in samples])
-    rolling_s = rolling_power([(t, s) for t, _, s in samples])
-    peak_p = max(rolling_p.values(), default=None)
-    for instant, kva in rolling_s.items():
-        span = span_at(instant - timedelta(microseconds=1))
-        if span and instant - timedelta(minutes=10) >= span.start:
-            if span.peak_kva is None or kva > span.peak_kva:
-                span.peak_kva = kva
+def demand_metrics(fold, average):
+    peak_p = fold.peak_p
     selected = []
-    for instant, power in sorted(rolling_p.items(), key=lambda item: (-item[1], item[0])):
-        if all(abs(instant - other) >= timedelta(minutes=30) for other in selected):
-            selected.append(instant)
+    for item in merge(fold.peaks_base, sorted(fold.peaks)):
+        if all(abs(item[1] - other[1]) >= timedelta(minutes=30) for other in selected):
+            selected.append(item)
             if len(selected) == 5:
                 break
     peaks = []
-    for instant in selected:
-        span = span_at(instant - timedelta(microseconds=1))
+    for negative, instant, apparent in selected:
+        span = fold.span_at(instant - timedelta(microseconds=1))
         code = period_at(span.config, instant - timedelta(microseconds=1)) if span else None
-        peaks.append({'timestamp_local': instant.astimezone(CASA).isoformat(), 'power_10min_kw': rolling_p[instant],
-                      'apparent_10min_kva': rolling_s.get(instant), 'period': code})
-    return {'peak_10min_kw': peak_p, 'peak_10min_kva': max(rolling_s.values(), default=None),
-            'peak_instant_kw': max((p for t, p, _ in samples if p is not None and t < end), default=None),
+        peaks.append({'timestamp_local': instant.astimezone(CASA).isoformat(), 'power_10min_kw': -negative,
+                      'apparent_10min_kva': apparent, 'period': code})
+    return {'peak_10min_kw': peak_p, 'peak_10min_kva': fold.peak_s,
+            'peak_instant_kw': fold.peak_instant,
             'load_factor': average / D(peak_p) if average is not None and average > 0 and peak_p and peak_p > 0 else None,
-            'top_peaks': peaks, 'load_duration_curve': load_duration_points(samples),
+            'top_peaks': peaks, 'load_duration_curve': load_duration_curve(fold.duration_rows()),
             'method': 'Moyennes glissantes pondérées sur 10 min. Chaque fenêtre exclut les ruptures de mesure de plus de 120 s.'}
 
 
@@ -209,10 +210,11 @@ def production_indicator(activities, energy, covered, has_intervals):
 
 
 def metered_pf_interval(start, end, first, last, spans):
-    t0, a = first
-    t1, b = last
-    active, _ = energy_delta(a['imported'], b['imported'])
-    reactive, _ = energy_delta(a['reactive_imported'], b['reactive_imported'])
+    """Active and reactive energy between two (instant, active index, reactive index) anchors."""
+    t0, active0, reactive0 = first
+    t1, active1, reactive1 = last
+    active, _ = counter_delta(active0, active1)
+    reactive, _ = counter_delta(reactive0, reactive1)
     if active is None or reactive is None:
         return D(0), D(0)
     seconds = (t1 - t0).total_seconds()
@@ -220,13 +222,14 @@ def metered_pf_interval(start, end, first, last, spans):
     long_interval = seconds > 120
     if left >= right or (long_interval and (left != t0 or right != t1)):
         return D(0), D(0)
+    total = D(seconds)
     for span in spans:
         a0, a1 = max(left, span.start), min(right, span.end)
         if a0 < a1 and (not long_interval or (a0 == t0 and a1 == t1)):
-            portion = D((a1 - a0).total_seconds()) / D(seconds)
+            portion = D((a1 - a0).total_seconds()) / total
             span.metered_active += active * portion
             span.metered_reactive += reactive * portion
-    portion = D((right - left).total_seconds()) / D(seconds)
+    portion = D((right - left).total_seconds()) / total
     return active * portion, reactive * portion
 
 
@@ -425,147 +428,510 @@ def report(mode,start,end,*,minute=False,heatmap=False):
             PENDING.pop(key,None)
 
 
+MINUTE = timedelta(minutes=1)
+HOUR = timedelta(hours=1)
+MICROSECOND = timedelta(microseconds=1)
+TEN_MINUTES = timedelta(minutes=10)
+
+
+def utc_time(text):
+    value = datetime.fromisoformat(text)
+    return value if value.tzinfo is UTC else parse_time(text)
+
+
+class TariffView:
+    """Constants of one immutable tariff version, converted once."""
+    __slots__ = ('id', 'config', 'rates', 'gross', 'co2', 'days')
+
+    def __init__(self, config):
+        self.id, self.config = config['id'], config
+        self.rates = {code: D(rate) for code, rate in config['rates'].items()}
+        self.gross = 1 if config['prices_include_vat'] else 1 + D(config['vat_rate'])
+        self.co2 = D(config['co2_kg_per_kwh'])
+        self.days = {}
+
+    def day_codes(self, day):
+        """Tariff period of each civil minute of a month-day, None where the schedule has no period."""
+        if day not in self.days:
+            codes = [None] * 1440
+            filled = [False] * 1440
+            for season in self.config['seasons']:
+                if season_covers(season, day):
+                    for period in season['periods']:
+                        for minute in range(period['start_minute'], min(period['end_minute'], 1440)):
+                            if not filled[minute]:
+                                codes[minute], filled[minute] = period['code'], True
+            self.days[day] = codes
+        return self.days[day]
+
+
+class HourCell:
+    """Civil-time lookups shared by every instant of one UTC hour."""
+    __slots__ = ('start', 'stop', 'local', 'regular', 'bucket', 'tariffs')
+
+    def __init__(self, start):
+        self.start, self.stop = start, start + HOUR
+        self.local = start.astimezone(CASA)
+        last = (start + timedelta(minutes=59)).astimezone(CASA)
+        # Offsets are whole hours and only change on a whole hour; otherwise use the per-instant path.
+        self.regular = self.local.minute == 0 and self.local.utcoffset() == last.utcoffset()
+        self.bucket = None
+        self.tariffs = {}
+
+    def tariff(self, view):
+        """(period codes, operating flags) for the 60 minutes of this hour."""
+        found = self.tariffs.get(view.id)
+        if found is None:
+            local, config = self.local, view.config
+            if self.regular:
+                base = 60 * local.hour
+                codes = view.day_codes(local.month * 100 + local.day)[base:base + 60]
+                if local.weekday() in config['operating_days']:
+                    first, last = config['operating_start_minute'], config['operating_end_minute']
+                    operating = [first <= minute < last for minute in range(base, base + 60)]
+                else:
+                    operating = [False] * 60
+            else:
+                codes = [None] * 60  # Resolved per instant by period_at().
+                operating = [operating_at(config, (self.start + i * MINUTE).astimezone(CASA)) for i in range(60)]
+            found = self.tariffs[view.id] = codes, operating
+        return found
+
+
+def new_bucket():
+    return {'energy': D(0), 'cost': D(0), 'duration': 0.,
+            'p_sum': 0., 'p_n': 0, 'q_sum': 0., 'q_n': 0,
+            's_sum': 0., 's_n': 0, 'pf_sum': 0., 'pf_n': 0,
+            'pf_p_sum': 0., 'pf_q_sum': 0., 'pq_n': 0}
+
+
+class ReportFold:
+    """Ordered accumulation of readings. The sequence of additions defines the exact result."""
+
+    def __init__(self, start, end, versions, *, minute=False, heatmap=False, max_feeder_kw=None):
+        self.start, self.end, self.minute, self.heatmap = start, end, minute, heatmap
+        self.max_feeder_kw = max_feeder_kw
+        self.hourly = (end - start) <= timedelta(days=2)
+        self.effective = [parse_time(v['effective_at']) for v in versions]
+        self.views = [TariffView(v) for v in versions]
+        self.spans = audit_spans(start, end, self.effective, versions)
+        self.span_starts = [span.start for span in self.spans]
+        self.cells = {}
+        self.recent_cell = None
+        self.series = defaultdict(new_bucket)
+        self.line_energy = defaultdict(lambda: D(0))
+        self.off_energy = defaultdict(lambda: D(0))
+        self.heat = defaultdict(lambda: (D(0), 0.0))
+        self.period_totals = {c: D(0) for c in ['HC', 'HPL', 'HP']}
+        self.p_sum = self.q_sum = 0.0
+        self.metered_active = self.metered_reactive = self.carbon = self.carbon_unknown = D(0)
+        self.has_carbon = False
+        self.samples = self.missing_pf = self.known_intervals = 0
+        self.gap_energy = self.other_unallocated = self.energy = self.estimated_energy = D(0)
+        self.seconds = 0.
+        self.gaps = self.resets = self.invalid = self.unresolved = 0
+        self.first_index = self.final_index = (None, None)
+        self.last = None            # Last indexed reading: (instant, active, reactive, energy_at).
+        self.reactive_anchor = None
+        self.sample = None          # Last power sample: (instant, p, s, duration weight so far).
+        self.mean_p, self.mean_s = RollingMean(), RollingMean()
+        self.peak_p = self.peak_s = self.peak_instant = None
+        # *_base lists are sorted and never mutated; the others hold rows added since.
+        self.peaks_base, self.peaks = [], []
+        self.duration_base, self.duration = [], []
+        self.off_base, self.off_samples = [], []
+
+    def span_at(self, instant):
+        index = bisect_right(self.span_starts, instant) - 1
+        return self.spans[index] if index >= 0 and instant < self.spans[index].end else None
+
+    def cell(self, instant):
+        recent = self.recent_cell
+        if recent is not None and recent.start <= instant < recent.stop:
+            return recent
+        start = instant.replace(minute=0, second=0, microsecond=0)
+        found = self.cells.get(start)
+        if found is None:
+            found = self.cells[start] = HourCell(start)
+            if found.regular and not self.minute:
+                found.bucket = self.series[found.local.isoformat() if self.hourly else found.local.date().isoformat()]
+        self.recent_cell = found
+        return found
+
+    def bucket(self, cell, instant):
+        if cell.bucket is not None:
+            return cell.bucket
+        if cell.regular:
+            return self.series[cell.local.replace(minute=instant.minute).isoformat()]
+        local = instant.astimezone(CASA)
+        if self.minute:
+            return self.series[local.replace(second=0, microsecond=0).isoformat()]
+        return self.series[local.replace(minute=0, second=0, microsecond=0).isoformat() if self.hourly
+                           else local.date().isoformat()]
+
+    def create_buckets(self):
+        cursor, step = self.start, MINUTE if self.minute else HOUR
+        while cursor < self.end:
+            self.bucket(self.cell(cursor), cursor)
+            cursor += step
+
+    SCALARS = ('p_sum', 'q_sum', 'metered_active', 'metered_reactive', 'carbon', 'carbon_unknown', 'has_carbon',
+               'samples', 'missing_pf', 'known_intervals', 'gap_energy', 'other_unallocated', 'energy',
+               'estimated_energy', 'seconds', 'gaps', 'resets', 'invalid', 'unresolved', 'first_index',
+               'final_index', 'last', 'reactive_anchor', 'sample', 'peak_p', 'peak_s', 'peak_instant')
+
+    def snapshot(self):
+        """Immutable state from which the same additions can continue in the same order."""
+        return {'scalars': {name: getattr(self, name) for name in self.SCALARS},
+                'series': {key: dict(value) for key, value in self.series.items()
+                           if value['duration'] or any(value[n] for n in ('p_n', 'q_n', 's_n', 'pf_n'))},
+                'line_energy': dict(self.line_energy), 'off_energy': dict(self.off_energy),
+                'heat': dict(self.heat), 'period_totals': dict(self.period_totals),
+                'spans': {span.start: (dict(span.energy), span.metered_active, span.metered_reactive,
+                                       span.p, span.q, span.peak_kva) for span in self.spans},
+                'mean_p': self.mean_p.copy(), 'mean_s': self.mean_s.copy(),
+                'peaks': sorted(self.peaks_base + self.peaks),
+                'duration': sorted(self.duration_base + self.duration, key=itemgetter(0), reverse=True),
+                'off': self.off_sorted()}
+
+    def restore(self, state):
+        for name, value in state['scalars'].items():
+            setattr(self, name, value)
+        for key, value in state['series'].items():
+            self.series[key].update(value)
+        for name in ('line_energy', 'off_energy', 'heat', 'period_totals'):
+            getattr(self, name).update(state[name])
+        for span in self.spans:
+            if span.start in state['spans']:
+                energy, span.metered_active, span.metered_reactive, span.p, span.q, span.peak_kva = state['spans'][span.start]
+                span.energy.update(energy)
+        self.mean_p, self.mean_s = state['mean_p'].copy(), state['mean_s'].copy()
+        self.peaks_base, self.duration_base, self.off_base = state['peaks'], state['duration'], state['off']
+
+    def follows(self, rows):
+        """True when these rows continue the energy sequence already folded."""
+        if self.last is None:
+            return True
+        return all(row[1] >= self.last[3] for row in rows if row[2] is not None and row[1] is not None)
+
+    def feed(self, rows):
+        self.feed_samples(rows)
+        self.feed_indexes(rows)
+
+    def feed_samples(self, rows):
+        start, end = self.start, self.end
+        cell, cell_start, cell_stop = None, end, start
+        view_by_id = {view.id: view for view in self.views}
+        for text, _, _, p, q, s, pf, _ in rows:
+            t = utc_time(text)
+            if start <= t <= end:
+                self.add_sample(t, p, s)
+            if not start <= t < end:
+                continue
+            self.samples += 1
+            self.missing_pf += pf is None
+            if not cell_start <= t < cell_stop:
+                cell = self.cell(t)
+                cell_start, cell_stop = cell.start, cell.stop
+            b = cell.bucket or self.bucket(cell, t)
+            span = self.span_at(t)
+            if p is not None:
+                b['p_sum'] += p
+                b['p_n'] += 1
+                if span and not cell.tariff(view_by_id[span.config['id']])[1][t.minute]:
+                    self.off_samples.append(p)
+            if q is not None:
+                b['q_sum'] += q
+                b['q_n'] += 1
+            if s is not None:
+                b['s_sum'] += s
+                b['s_n'] += 1
+            if pf is not None:
+                b['pf_sum'] += pf
+                b['pf_n'] += 1
+            if p is not None and q is not None:
+                b['pf_p_sum'] += p
+                b['pf_q_sum'] += q
+                b['pq_n'] += 1
+                self.p_sum += p
+                self.q_sum += q
+                if span:
+                    span.p += p
+                    span.q += q
+
+    def add_sample(self, t, p, s):
+        if p is not None and t < self.end and (self.peak_instant is None or p > self.peak_instant):
+            self.peak_instant = p
+        weight = 0.0
+        if self.sample is not None:
+            t0, p0, s0, weight0 = self.sample
+            seconds = (t - t0).total_seconds()
+            if p0 is not None and p is not None and 0 < seconds <= 120:
+                weight = seconds / 2
+                weight0 += weight
+            if weight0:
+                self.duration.append((p0, s0, weight0))
+            mean_p = self.mean_p.push(t0, p0, t, p, seconds)
+            mean_s = self.mean_s.push(t0, s0, t, s, seconds)
+            if mean_s is not None:
+                if self.peak_s is None or mean_s > self.peak_s:
+                    self.peak_s = mean_s
+                span = self.span_at(t - MICROSECOND)
+                if span and t - TEN_MINUTES >= span.start and (span.peak_kva is None or mean_s > span.peak_kva):
+                    span.peak_kva = mean_s
+            if mean_p is not None:
+                if self.peak_p is None or mean_p > self.peak_p:
+                    self.peak_p = mean_p
+                self.peaks.append((-mean_p, t, mean_s))
+        self.sample = t, p, s, weight
+
+    def duration_rows(self):
+        rows = self.duration_base + self.duration
+        if self.sample is not None and self.sample[3]:
+            rows.append(self.sample[1:])
+        rows.sort(key=itemgetter(0), reverse=True)
+        return rows
+
+    def off_sorted(self):
+        return sorted(self.off_base + self.off_samples)
+
+    def feed_indexes(self, rows):
+        start, end = self.start, self.end
+        entries = sorted((row for row in rows if row[2] is not None and row[1] is not None), key=itemgetter(1))
+        for _, text, imported, _, _, _, _, reactive in entries:
+            t1 = utc_time(text)
+            current = t1, D(imported), None if reactive is None else D(reactive), text
+            if start <= t1 <= end:
+                if self.first_index[1] is None:
+                    self.first_index = imported, text
+                self.final_index = imported, text
+            if self.last is not None and t1 > start and self.last[0] < end:
+                self.add_interval(self.last, current)
+            self.last = current
+
+    def add_interval(self, a, b):
+        start, end = self.start, self.end
+        t0, active0, reactive0, _ = a
+        t1, active1, reactive1, _ = b
+        delta, status = counter_delta(active0, active1)
+        if delta is None:
+            self.resets += status == 'reset_or_rollover'
+            self.invalid += status == 'invalid'
+            self.reactive_anchor = None
+            return
+        full_seconds = (t1 - t0).total_seconds()
+        if full_seconds <= 0:
+            self.reactive_anchor = None
+            return
+        full = D(full_seconds)
+        # Endpoint snapshots can miss a short load pulse.
+        if delta * 3600 > self.max_feeder_kw * full:
+            self.invalid += 1
+            self.reactive_anchor = None
+            return
+        if reactive0 is not None:
+            self.reactive_anchor = t0, active0, reactive0
+        if reactive1 is not None and self.reactive_anchor is not None:
+            active, reactive = metered_pf_interval(start, end, self.reactive_anchor, (t1, active1, reactive1), self.spans)
+            self.metered_active += active
+            self.metered_reactive += reactive
+        left, right = max(t0, start), min(t1, end)
+        whole = left is t0 and right is t1 or left == t0 and right == t1
+        seconds = full_seconds if whole else (right - left).total_seconds()
+        length = full if whole else D(seconds)
+        portion = 1 if whole else length / full
+        e = delta if whole else delta * portion
+        if full_seconds > 120 and portion != 1:
+            self.gaps += 1
+            self.unresolved += 1
+            return
+        self.energy += e
+        self.known_intervals += 1
+        # Missing spans retain known total energy, but no time-of-use assignment.
+        if full_seconds > 120:
+            self.gaps += 1
+            self.gap_energy += e
+            factor = gap_carbon_factor(left, right, self.spans, self.span_at)
+            if factor is None:
+                self.carbon_unknown += e
+            else:
+                self.carbon += e * factor
+                self.has_carbon = True
+            return
+        self.seconds += seconds
+        if self.heatmap:
+            self.add_heat(left, right, delta, full)
+        segments, single = self.segments(left, right, e, length)
+        keys = {(view.id if view else None, code) for _, _, _, view, code, _ in segments} if not single else ()
+        # Summed first: the order of Decimal additions defines the last digits.
+        unknown = [segment[5] for segment in segments if segment[3] is None]
+        if unknown:
+            unknown = sum(unknown, D(0))
+            self.other_unallocated += unknown
+            self.carbon_unknown += unknown
+        if portion != 1 or len(keys) > 1:
+            self.estimated_energy += e
+        for cell, cursor, stop, view, code, amount in segments:
+            if view is None:
+                continue
+            key = view.id, code
+            self.line_energy[key] += amount
+            self.period_totals[code] += amount
+            self.span_at(cursor).energy[code] += amount
+            if not cell.tariff(view)[1][cursor.minute]:
+                self.off_energy[key] += amount
+            self.carbon += amount * view.co2
+            self.has_carbon = True
+            # Per-minute traversal also guarantees civil-hour/day aggregation.
+            b = cell.bucket or self.bucket(cell, cursor)
+            b['energy'] += amount
+            b['duration'] += (stop - cursor).total_seconds()
+            # Charts use unrounded totals; invoice rounding is applied once per line.
+            b['cost'] += amount * view.rates[code] * view.gross
+
+    def segments(self, left, right, energy, length):
+        """Traverse absolute time minute by minute, as engine.allocate_interval does."""
+        effective = self.effective
+        found = []
+        cursor = left
+        while cursor < right:
+            stop = min(right, cursor.replace(second=0, microsecond=0) + MINUTE)
+            index = bisect_right(effective, cursor)
+            if index < len(effective) and effective[index] < stop:
+                stop = effective[index]
+            view = self.views[index - 1] if index else None
+            cell = self.cell(cursor)
+            code = None
+            if view is not None:
+                code = cell.tariff(view)[0][cursor.minute] or period_at(view.config, cursor)
+            single = cursor is left and stop == right
+            amount = energy if single else energy * (D((stop - cursor).total_seconds()) / length)
+            found.append((cell, cursor, stop, view, code, amount))
+            cursor = stop
+        return found, len(found) == 1
+
+    def add_heat(self, left, right, delta, full):
+        cursor = left
+        while cursor < right:
+            hour = cursor.replace(minute=0, second=0, microsecond=0)
+            stop = min(right, hour + HOUR)
+            span = (stop - cursor).total_seconds()
+            hour_energy, hour_seconds = self.heat[hour]
+            self.heat[hour] = hour_energy + delta * D(span) / full, hour_seconds + span
+            cursor = stop
+
+
+def with_previous(rows, previous):
+    if previous and all(row[0] != previous[0] for row in rows):
+        return sorted([previous, *rows], key=itemgetter(0))
+    return rows
+
+
+def closed_boundary(start, end):
+    """Civil midnight opening the last day of the period, or None for a single day."""
+    day = (end - MICROSECOND).astimezone(CASA).date()
+    boundary = datetime(day.year, day.month, day.day, tzinfo=CASA).astimezone(UTC)
+    return boundary if boundary > start else None
+
+
+def build_checkpoint(mode, make_fold, start, boundary, base, revision):
+    """State at the boundary, extended from an older closed midnight when one is still valid."""
+    with CHECKPOINT_LOCK:
+        older = [(key[-1], entry) for key, entry in CHECKPOINTS.items() if key[:-1] == base and key[-1] < boundary]
+    for instant, (known_revision, state) in sorted(older, key=itemgetter(0), reverse=True):
+        if store.closed_revision(mode, start, instant) != known_revision:
+            continue
+        fold = make_fold()
+        fold.restore(state)
+        rows = store.reading_tuples(mode, instant, boundary, inclusive=False)
+        if fold.follows(rows):
+            break
+    else:
+        fold = make_fold()
+        previous = store.reading_before(mode, start)
+        if previous and previous[0] >= boundary.isoformat():
+            return None
+        rows = with_previous(store.reading_tuples(mode, start, boundary, inclusive=False), previous)
+    fold.feed(rows)
+    # An index dated after the boundary would depend on readings not folded yet.
+    if fold.last is not None and fold.last[0] > boundary:
+        return None
+    return revision, fold.snapshot()
+
+
+def checkpoint_state(mode, make_fold, start, boundary, base):
+    key = (*base, boundary)
+    revision = store.closed_revision(mode, start, boundary)
+    while True:
+        with CHECKPOINT_LOCK:
+            entry = CHECKPOINTS.get(key)
+            if entry is not None and entry[0] == revision:
+                CHECKPOINTS.move_to_end(key)
+                return entry[1]
+            pending = CHECKPOINT_BUILDS.get(key)
+            if pending is None:
+                pending = CHECKPOINT_BUILDS[key] = Future()
+                break
+        pending.exception()
+        with CHECKPOINT_LOCK:
+            entry = CHECKPOINTS.get(key)
+            if entry is None or entry[0] != revision:
+                return None
+    entry = None
+    try:
+        entry = build_checkpoint(mode, make_fold, start, boundary, base, revision)
+        with CHECKPOINT_LOCK:
+            # A state for an earlier midnight of the same period is superseded.
+            for other in [k for k in CHECKPOINTS if k[:-1] == base and k[-1] <= boundary]:
+                del CHECKPOINTS[other]
+            if entry is not None:
+                CHECKPOINTS[key] = entry
+            while len(CHECKPOINTS) > CHECKPOINT_LIMIT:
+                CHECKPOINTS.popitem(last=False)
+        return entry[1] if entry is not None else None
+    finally:
+        with CHECKPOINT_LOCK:
+            CHECKPOINT_BUILDS.pop(key, None)
+        pending.set_result(None)
+
+
+def fold_readings(mode, make_fold, base):
+    """Fold a period, replaying only its last day when the closed days are checkpointed."""
+    fold = make_fold()
+    start, limit = fold.start, fold.end + timedelta(minutes=2)
+    boundary = None if fold.minute else closed_boundary(start, fold.end)
+    if boundary is not None:
+        state = checkpoint_state(mode, make_fold, start, boundary, (*base, fold.hourly))
+        if state is not None:
+            fold.restore(state)
+            rows = store.reading_tuples(mode, boundary, limit)
+            if fold.follows(rows):
+                fold.feed(rows)
+                return fold
+            fold = make_fold()
+    fold.feed(with_previous(store.reading_tuples(mode, start, limit), store.reading_before(mode, start)))
+    return fold
+
+
 def calculate_report(mode,start,end,vs,*,minute=False,heatmap=False,max_feeder_kw=None,activities=()):
     if max_feeder_kw is None:
         max_feeder_kw = feeder_limit_kw()
-    allocation_schedule=([parse_time(v['effective_at']) for v in vs],vs)
-    spans = audit_spans(start, end, *allocation_schedule)
-    span_starts = [span.start for span in spans]
 
-    def span_at(instant):
-        index = bisect_right(span_starts, instant) - 1
-        return spans[index] if index >= 0 and instant < spans[index].end else None
+    def make_fold():
+        # The heatmap grid is folded with every multi-day report, so toggling it reuses the checkpoint.
+        fold = ReportFold(start, end, vs, minute=minute, heatmap=heatmap or not minute, max_feeder_kw=max_feeder_kw)
+        fold.create_buckets()
+        return fold
 
-    readings=store.rows(mode,start,end)
-    valid=sorted((r for r in readings if r['imported'] is not None and r['energy_at'] is not None),
-                 key=lambda r: r['energy_at'])
-    series=defaultdict(lambda:{'energy':D(0),'cost':D(0),'duration':0.,
-                              'p_sum':0.,'p_n':0,'q_sum':0.,'q_n':0,
-                              's_sum':0.,'s_n':0,'pf_sum':0.,'pf_n':0,
-                              'pf_p_sum':0.,'pf_q_sum':0.,'pq_n':0})
-    line_energy=defaultdict(lambda:D(0))
-    off_energy = defaultdict(lambda: D(0))
-    off_samples, power_samples = [], []
-    p_sum = q_sum = 0.0
-    metered_active = metered_reactive = carbon = carbon_unknown = D(0)
-    has_carbon = False
-    reactive_anchor = None
-    samples = missing_pf = known_intervals = 0
-    heatmap_hours=defaultdict(lambda: (D(0), 0.0))
-    period_totals={c:D(0) for c in ['HC','HPL','HP']}
-    gap_energy,other_unallocated,energy,seconds,estimated_energy=D(0),D(0),D(0),0.,D(0)
-    gaps,resets,invalid,unresolved_boundary_intervals=0,0,0,0
-    hourly=(end-start)<=timedelta(days=2)
-    def bucket(t):
-        local=t.astimezone(CASA)
-        if minute:
-            return local.replace(second=0,microsecond=0).isoformat()
-        return local.replace(minute=0,second=0,microsecond=0).isoformat() if hourly else local.date().isoformat()
-    cursor=start
-    step=timedelta(minutes=1) if minute else timedelta(hours=1)
-    while cursor<end:
-        series[bucket(cursor)]
-        cursor+=step
-    for r in readings:
-        t=parse_time(r['timestamp'])
-        if start <= t <= end:
-            power_samples.append((t, r['p'], r['s']))
-        if start<=t<end:
-            samples += 1
-            missing_pf += r['pf'] is None
-            b=series[bucket(t)]
-            span = span_at(t)
-            if r['p'] is not None:
-                b['p_sum']+=r['p'];b['p_n']+=1
-                if span and not operating_at(span.config, t.astimezone(CASA)):
-                    off_samples.append(r['p'])
-            if r['q'] is not None:
-                b['q_sum']+=r['q'];b['q_n']+=1
-            if r['s'] is not None:
-                b['s_sum']+=r['s'];b['s_n']+=1
-            if r['pf'] is not None:
-                b['pf_sum']+=r['pf'];b['pf_n']+=1
-            if r['p'] is not None and r['q'] is not None:
-                b['pf_p_sum']+=r['p'];b['pf_q_sum']+=r['q'];b['pq_n']+=1
-                p_sum += r['p']
-                q_sum += r['q']
-                if span:
-                    span.p += r['p']
-                    span.q += r['q']
-    for a,b in zip(valid,valid[1:]):
-        t0,t1=parse_time(a['energy_at']),parse_time(b['energy_at'])
-        if t1<=start or t0>=end:
-            continue
-        delta,status=energy_delta(a['imported'],b['imported'])
-        if delta is None:
-            resets+=status=='reset_or_rollover';invalid+=status=='invalid'
-            reactive_anchor = None
-            continue
-        full_seconds=(t1-t0).total_seconds()
-        if full_seconds<=0:
-            reactive_anchor = None
-            continue
-        # Endpoint snapshots can miss a short load pulse.
-        if delta * 3600 > max_feeder_kw * D(full_seconds):
-            invalid+=1
-            reactive_anchor = None
-            continue
-        if a['reactive_imported'] is not None:
-            reactive_anchor = (t0, a)
-        if b['reactive_imported'] is not None and reactive_anchor is not None:
-            active, reactive = metered_pf_interval(start, end, reactive_anchor, (t1, b), spans)
-            metered_active += active
-            metered_reactive += reactive
-        left,right=max(t0,start),min(t1,end)
-        portion=D((right-left).total_seconds())/D(full_seconds)
-        e=delta*portion
-        if full_seconds>120 and portion!=1:
-            gaps+=1;unresolved_boundary_intervals+=1
-            continue
-        energy+=e
-        known_intervals += 1
-        # Missing spans retain known total energy, but no time-of-use assignment.
-        if full_seconds>120:
-            gaps+=1;gap_energy+=e
-            factor = gap_carbon_factor(left, right, spans, span_at)
-            if factor is None:
-                carbon_unknown += e
-            else:
-                carbon += e * factor
-                has_carbon = True
-            continue
-        seconds+=(right-left).total_seconds()
-        if heatmap:
-            cursor = left
-            while cursor < right:
-                hour = cursor.replace(minute=0, second=0, microsecond=0)
-                stop = min(right, hour + timedelta(hours=1))
-                span = (stop - cursor).total_seconds()
-                hour_energy, hour_seconds = heatmap_hours[hour]
-                heatmap_hours[hour] = (hour_energy + delta * D(span) / D(full_seconds),
-                                       hour_seconds + span)
-                cursor = stop
-        segments,unknown,allocation_status=allocate_interval(left,right,e,vs,schedule=allocation_schedule)
-        other_unallocated+=unknown
-        carbon_unknown += unknown
-        boundary_estimated=portion!=1 or allocation_status=='estimated_boundary'
-        if boundary_estimated:
-            estimated_energy+=e
-        for seg in segments:
-            code,config,amount=seg['code'],seg['config'],seg['energy']
-            line_energy[(config['id'],code)]+=amount
-            period_totals[code]+=amount
-            span_at(seg['start']).energy[code] += amount
-            if not operating_at(config, seg['start'].astimezone(CASA)):
-                off_energy[(config['id'],code)] += amount
-            carbon += amount * D(config['co2_kg_per_kwh'])
-            has_carbon = True
-            # Per-minute traversal also guarantees civil-hour/day aggregation.
-            bucket_row=series[bucket(seg['start'])]
-            bucket_row['energy']+=amount
-            bucket_row['duration']+=(seg['end']-seg['start']).total_seconds()
-            # Charts use unrounded totals; invoice rounding is applied once per line.
-            bucket_row['cost']+=amount*D(config['rates'][code])*(1 if config['prices_include_vat'] else 1+D(config['vat_rate']))
+    base = (str(store.DB.resolve()), mode, start, tuple((v['id'], v['created_at']) for v in vs), max_feeder_kw)
+    fold = fold_readings(mode, make_fold, base)
+    hourly, series = fold.hourly, fold.series
+    line_energy, off_energy, period_totals = fold.line_energy, fold.off_energy, fold.period_totals
+    energy, seconds, gaps, resets, invalid = fold.energy, fold.seconds, fold.gaps, fold.resets, fold.invalid
+    unresolved_boundary_intervals, estimated_energy = fold.unresolved, fold.estimated_energy
+    gap_energy, other_unallocated = fold.gap_energy, fold.other_unallocated
+    samples, missing_pf = fold.samples, fold.missing_pf
+    carbon, carbon_unknown, has_carbon = fold.carbon, fold.carbon_unknown, fold.has_carbon
     by_id={v['id']:v for v in vs}
     lines=[]
     for (version,code),e in sorted(line_energy.items()):
@@ -592,7 +958,6 @@ def calculate_report(mode,start,end,vs,*,minute=False,heatmap=False,max_feeder_k
              'reactive_power_kvar':v['q_sum']/v['q_n'] if v['q_n'] else None,
              'apparent_power_kva':v['s_sum']/v['s_n'] if v['s_n'] else None,
              'pf':bucket_power_factor(v)} for k,v in sorted(series.items(),key=lambda kv:parse_time(kv[0]) if minute or hourly else kv[0])]
-    included=[r for r in valid if start<=parse_time(r['energy_at'])<=end]
     used_configs=[v for i,v in enumerate(vs) if parse_time(v['effective_at'])<end and (i==len(vs)-1 or parse_time(vs[i+1]['effective_at'])>start)]
     unallocated = gap_energy + other_unallocated
     allocated = sum(period_totals.values(), D(0))
@@ -621,8 +986,8 @@ def calculate_report(mode,start,end,vs,*,minute=False,heatmap=False,max_feeder_k
             'estimated_boundary_kwh':estimated_energy,'periods':period_totals,'lines':lines,'net_mad':net,'tax_mad':tax,'total_mad':net+tax,
             'cost_complete':unallocated==0 and not gaps and resets==0 and invalid==0 and seconds>=requested_seconds-120,
             'coverage_percent':coverage,'average_kw':average,
-            'initial_index':included[0]['imported'] if included else None,'initial_index_at':included[0]['energy_at'] if included else None,
-            'final_index':included[-1]['imported'] if included else None,'final_index_at':included[-1]['energy_at'] if included else None,
+            'initial_index':fold.first_index[0],'initial_index_at':fold.first_index[1],
+            'final_index':fold.final_index[0],'final_index_at':fold.final_index[1],
             'gaps':gaps,'resets':resets,'invalid':invalid,'unresolved_boundary_intervals':unresolved_boundary_intervals,'samples':samples,
             'missing_pf':missing_pf,
             'series':points,'limitations':limitations,'tariff_versions':vs,
@@ -630,11 +995,11 @@ def calculate_report(mode,start,end,vs,*,minute=False,heatmap=False,max_feeder_k
             'monthly_demand_kva':None,'billing_pf':None,'pf_penalty':None,'exceedance_charge':None,
             'co2_kg': carbon if has_carbon else None, 'co2_unattributed_kwh': carbon_unknown,
             'co2_basis': 'Estimation des émissions avec le facteur configuré pour chaque version tarifaire.',
-            'production_sec': production_indicator(activities, energy, coverage, known_intervals > 0)}
-    result['baseload_audit'] = baseload_metrics(off_samples, off_energy, lines, allocated, coverage, requested_seconds)
-    result['demand_analysis'] = demand_metrics(power_samples, end, average, span_at)
-    result['tariff_simulation'] = tariff_penalties(spans, metered_active, metered_reactive, p_sum, q_sum)
+            'production_sec': production_indicator(activities, energy, coverage, fold.known_intervals > 0)}
+    result['baseload_audit'] = baseload_metrics(fold.off_sorted(), off_energy, lines, allocated, coverage, requested_seconds)
+    result['demand_analysis'] = demand_metrics(fold, average)
+    result['tariff_simulation'] = tariff_penalties(fold.spans, fold.metered_active, fold.metered_reactive, fold.p_sum, fold.q_sum)
     result['audit_insights'] = audit_insights(result, by_id, used_configs[-1] if used_configs else None, requested_seconds)
     if heatmap:
-        result['hourly_heatmap'] = list(heatmap_points(start, end, heatmap_hours))
+        result['hourly_heatmap'] = list(heatmap_points(start, end, fold.heat))
     return result
