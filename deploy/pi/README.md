@@ -107,3 +107,37 @@ adminAuth: {
 ```
 
 Redémarrer Node-RED et vérifier que l’éditeur exige une connexion depuis un navigateur hors session. Utiliser le tunnel SSH ou un accès HTTPS pour les connexions d’administration. `adminAuth` protège l’éditeur et l’API d’administration. Les éventuelles routes créées par les nœuds HTTP nécessitent leurs propres règles d’accès. Voir la [configuration de Node-RED](https://nodered.org/docs/user-guide/runtime/configuration) et le [guide de sécurisation](https://nodered.org/docs/user-guide/runtime/securing-node-red).
+
+## Installer la production photovoltaïque
+
+Prérequis : la Pi exécute la version Phase 5 (le script le vérifie par empreinte et s’arrête sans rien modifier sinon) et dispose d’un accès Internet sortant vers `51.83.73.70:1883` et `open-meteo.com`.
+
+```powershell
+scp ".\output\Forge_Energie_PV_Update.zip" pi@200.200.200.161:~/
+ssh pi@200.200.200.161
+```
+
+```bash
+forge_update=$(mktemp -d) &&
+python3 -m zipfile -e "$HOME/Forge_Energie_PV_Update.zip" "$forge_update" &&
+bash "$forge_update/deploy/pi/install-pv.sh"
+```
+
+Le script sauvegarde la base et les fichiers dans `~/forge-energy/.pv-backup.*`, calcule les empreintes de facturation (JSON des rapports 1/7/30/60 jours clos, base de facture, PDF) avant et après, redémarre le service, attend la première minute PV `mqtt_live`, lance la calibration et la reconstitution depuis le 12/11, puis mesure la latence du tableau de bord 60 jours. Toute différence de facturation déclenche la restauration automatique. Une coupure Internet n’est pas une erreur : la PV s’affiche « Hors ligne » et la reconstitution peut être relancée depuis Paramètres.
+
+## Finitions PV (mise à jour incrémentale)
+
+S’installe sur la version PV ci-dessus (vérifiée par empreinte). Seuls l’interface et `backend/app/pv.py` changent : facteur CO₂ unique (PV = même facteur que l’empreinte PM5110, sauf facteur PV saisi), excédent vers le campus, libellés « période » et « campus », ligne Huawei dans « État de l’installation ».
+
+```powershell
+scp ".\output\Forge_Energie_PV_Polish_Update.zip" pi@200.200.200.161:~/
+ssh pi@200.200.200.161
+```
+
+```bash
+forge_update=$(mktemp -d) &&
+python3 -m zipfile -e "$HOME/Forge_Energie_PV_Polish_Update.zip" "$forge_update" &&
+bash "$forge_update/deploy/pi/install-pv-polish.sh"
+```
+
+Le script prend l’empreinte de la facturation et de toutes les minutes `mqtt_live` déjà enregistrées, installe, redémarre, relance `POST /api/pv/recalibrate`, puis vérifie que facturation et relevés mesurés sont identiques. Toute différence restaure la version précédente.

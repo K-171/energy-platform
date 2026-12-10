@@ -1,0 +1,73 @@
+/* ======================================================================
+   Photovoltaïque (toit Forge). Amber/gold accent, same calm palette.
+   ====================================================================== */
+:root { --pv: #c98a1b; --pv-ink: #8a5a17; --pv-bg: #fdf7ea; --pv-line: #f0e1c2; }
+
+.pv-card { border-color: var(--pv-line); background: linear-gradient(180deg, #fffdf8, #fff 60%); margin-bottom: 22px; }
+.pv-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.pv-metrics .metric:first-child { border-color: var(--pv-line); background: var(--pv-bg); }
+.pv-metrics .metric:first-child strong { color: var(--pv-ink); }
+.pv-estimated-note { display: flex; gap: 6px; align-items: center; margin-top: 12px; font-size: 11px; color: var(--pv-ink); }
+.pv-card .chart-footer button, .pv-card .chart-footer > button { margin-left: auto; display: flex; gap: 4px; align-items: center; color: #3f6648; font-size: 10px; white-space: nowrap; }
+
+.pv-status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 10px; font-weight: 600;
+  padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); color: #7a857a; background: #f5f6f2; }
+.pv-status-green { color: var(--ok-ink); background: var(--ok-bg); border-color: var(--ok-line); }
+.pv-status-amber { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--warn-line); }
+
+.pv-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 10px; font-size: 10px; color: #6f7c68; }
+.pv-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.pv-key-consumption { width: 14px; height: 8px; border-radius: 2px; background: #246d50; display: inline-block; }
+.pv-tooltip { display: block; margin-top: 3px; color: var(--pv-ink); font-weight: 600; }
+
+.pv-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: #4a5f50; cursor: pointer; user-select: none; }
+.pv-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.pv-switch > span { position: relative; width: 30px; height: 17px; border-radius: 999px; background: #d9e0d4; transition: background .15s; flex-shrink: 0; }
+.pv-switch > span::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0003; transition: transform .15s; }
+.pv-switch input:checked + span { background: var(--pv); }
+.pv-switch input:checked + span::after { transform: translateX(13px); }
+.pv-switch input:focus-visible + span { outline: 3px solid #86ab6b; outline-offset: 2px; }
+.pv-switch-small { font-size: 9px; margin-left: auto; margin-right: 12px; }
+.pv-switch-small > span { width: 24px; height: 14px; }
+.pv-switch-small > span::after { width: 10px; height: 10px; }
+.pv-switch-small input:checked + span::after { transform: translateX(10px); }
+
+.pv-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-bottom: 18px; }
+.pv-toolbar .button { margin-left: auto; }
+.pv-fleet-grid, .pv-provenance-grid, .pv-calibration-grid { margin-top: 0; }
+.pv-provenance-grid, .pv-calibration-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pv-provenance { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 9px; font-size: 11px; line-height: 1.6; color: #5d6d5a; }
+.pv-provenance li { display: flex; gap: 8px; align-items: baseline; }
+.pv-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+.pv-dot-live { background: var(--pv); }
+.pv-dot-imported { background: #246d50; }
+.pv-dot-estimated { background: transparent; border: 2px dashed var(--pv); }
+.pv-footnote { margin-top: 12px; font-size: 10.5px; line-height: 1.6; color: #7b8676; }
+.pv-source { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); }
+.pv-source-live { color: var(--ok-ink); background: var(--ok-bg); border-color: var(--ok-line); }
+.pv-source-estimated { color: var(--pv-ink); background: var(--pv-bg); border: 1px dashed var(--pv); }
+.pv-source-mixed { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--warn-line); }
+
+.pv-settings-grid { align-items: start; }
+.pv-settings .form-grid > .button { justify-self: start; }
+.pv-upload { position: relative; overflow: hidden; justify-self: start; cursor: pointer; }
+.pv-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+@media (max-width: 1200px) { .pv-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 800px) {
+  .pv-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pv-toolbar .button { margin-left: 0; }
+  .pv-switch-small { margin: 0; }
+}
+@media (max-width: 600px) {
+  .pv-metrics, .pv-provenance-grid, .pv-calibration-grid { grid-template-columns: 1fr; }
+  .pv-card .chart-footer { flex-wrap: wrap; }
+}
+
+/* ---------- Polish: legend note, partial day, installation row ---------- */
+.pv-legend-note { color: #8a7a52; font-style: italic; }
+.chart-partial-label { fill: #9a8552; font-size: 10px; }
+.chart-partial-note { display: block; margin-top: 3px; color: #9a8552; font-size: 10px; }
+.pv-installation { border-top: 1px solid #eef1e9; padding-top: 16px; }
+.pv-equipment { color: var(--pv); background: var(--pv-bg); border-color: var(--pv-line); }
+.pv-installation strong .pv-status { font-size: 10px; }

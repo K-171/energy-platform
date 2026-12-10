@@ -146,3 +146,35 @@ export function localHour(v:string){const {date,zone}=civil(new Date(v));return 
 export async function loadCalendar(){const rules=await api<CalendarRules>('/calendar');window.__FORGE_CALENDAR__=rules;}
 export const periodName:Record<string,string>={HC:'Heures creuses',HPL:'Heures pleines',HP:'Heures de pointe',subscription:'Puissance souscrite',other:'Charges fixes'};
 export const periodColor:Record<string,string>={HC:'#246d50',HPL:'#9abf89',HP:'#e9a45e'};
+
+/* ---------- Photovoltaïque (toit Forge, amont du PM5110) ---------- */
+export type PvSource='live'|'estimated'|'mixed';
+export type PvPoint={timestamp:string;pv_kwh:number;pv_kw:number;measured_kwh:number;estimated_kwh:number;peak_kw:number|null;covered_s:number;source:PvSource};
+export type PvCalibration={k_eff_kwp:number;mode:'provisional'|'calibrated';method:string;calibration_samples:number;
+  daylight_minutes:number;computed_at:string;note?:string;auto_recalibrated?:boolean;
+  cold_start?:{forge_pv_kw:number;irradiance_w_m2:number;temperature_c:number;raw_k_eff:number;bounded:boolean}}|null;
+export type PvAnomaly={start:string;end:string;day:string;minutes:number;deficit_pct:number;forge_kw:number|null;campus_avg_kw:number|null};
+export type PvLive={status:'live'|'stale'|'offline'|'disabled';status_label:string;connected:boolean;collector_running:boolean;
+  forge_pv_kw:number|null;campus_avg_pv_kw:number|null;campus_total_pv_kw:number|null;active_inverters:number|null;
+  fleet_delta_pct:number|null;last_value_kw:number|null;last_rx_utc:string|null;age_s:number|null;last_error:string|null;
+  anomaly:{consecutive_minutes:number;alert:boolean;rule:string};
+  today:{day:string;pv_kwh:number;measured_kwh:number;estimated_kwh:number;peak_kw:number|null;avoided_cost_mad:number;avoided_co2_kg:number};
+  calibration:PvCalibration;provenance:string;source:{host:string;port:number;topic:string;parse_mode:string;array_index:number}};
+export type PvDay={day:string;pv_kwh:number;measured_kwh:number;estimated_kwh:number;peak_kw:number|null;measured_ratio:number;
+  source_summary:PvSource;avoided_cost_mad:number;avoided_co2_kg:number;fleet_ratio_pct:number|null;live_minutes:number};
+export type PvSummary={start:string;end:string;include_estimated:boolean;pv_kwh:number;measured_kwh:number;estimated_kwh:number;
+  measured_ratio:number|null;live_minutes:number;peak_kw:number|null;peak_at:string|null;peak_source:'measured'|'estimated'|null;
+  pm5110_kwh:number|null;coverage_percent:number|null;coverage_basis:string;surplus_kwh:number|null;net_producer:boolean;avoided_cost_mad:number;avoided_cost_measured_mad:number;
+  avoided_by_period_kwh:Record<string,number>;avoided_cost_basis:string;tariff_synthetic:boolean;avoided_co2_kg:number;
+  co2_factor_kg_kwh:number|null;co2_factor_source:'tariff'|'custom';co2_basis:string;fleet:{forge_kwh:number;campus_avg_kwh:number;health_pct:number|null;status:'ok'|'warning'|'unknown';basis:string};
+  anomalies:PvAnomaly[];anomaly_count:number;anomaly_rule:string;days:PvDay[];series:PvPoint[];resolution:'minute'|'hour'|'day';
+  calibration:PvCalibration;backfill:{ran_at:string;days:number;slots_written:number;k_eff_kwp:number;measured_kwh:number;estimated_kwh:number;first_measured_utc:string|null;weather_error:string|null}|null;
+  provenance:string;backfill_start:string};
+export type PvSettings={pv_enabled:boolean;pv_mqtt_host:string;pv_mqtt_port:number;pv_mqtt_topic:string;
+  pv_parse_mode:'array_index'|'float'|'json_key';pv_array_index:number;pv_json_key:string;pv_co2_factor_kg_kwh:number|null;
+  pv_backfill_start:string;pv_include_estimated:boolean};
+export async function apiPut<T>(path:string,body:unknown):Promise<T>{
+ const response=await fetch('/api'+path,{credentials:'same-origin',method:'PUT',headers:{'X-Local-Client':'forge-energy','Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(!response.ok){let msg='Le service est indisponible.';try{const error=await response.json();msg=errorMessage(error.detail);}catch{/* keep message */}throw new ApiError(msg,response.status);}
+ return await response.json() as T;
+}

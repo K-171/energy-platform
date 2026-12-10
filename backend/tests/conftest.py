@@ -1,4 +1,7 @@
+import os
 import sys
+# PV collector threads never connect to the campus broker during tests.
+os.environ.setdefault('ENERGY_PV_COLLECTOR', '0')
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import pytest

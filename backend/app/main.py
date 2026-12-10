@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from . import store, analytics
+from . import store, analytics, pv, pv_mqtt, pv_backfill
 from .engine import UTC,CASA,D,parse_time,select_tariff,period_at,money,savings,compensation,payback,subscribed_power_curve
 from .models import ActivityRequest, CompensationRequest, Snapshot, Tariff, ShiftRequest, ComparisonRequest, SubscribedPowerRequest
 from .pdf import make_pdf
@@ -34,7 +34,28 @@ LAN_INTERFACE=IPv4Interface(lan_config) if lan_config else None
 async def lifespan(app):
     store.init_db()
     store.maybe_prune_raw_snapshots()
-    yield
+    pv_started = start_pv()
+    try:
+        yield
+    finally:
+        if pv_started:
+            pv_backfill.MAINTENANCE.stop()
+            await run_in_threadpool(pv_mqtt.COLLECTOR.stop)
+
+
+def start_pv():
+    """PV monitoring is optional: any failure here leaves billing and the dashboard untouched."""
+    try:
+        pv.init_db()
+        if not pv_mqtt.collector_enabled():
+            return False
+        pv_mqtt.COLLECTOR.start(pv.get_settings())
+        pv_backfill.MAINTENANCE.start(pv_mqtt.COLLECTOR)
+        return True
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('Module PV non démarré; le reste de Forge Énergie fonctionne normalement.')
+        return False
 
 
 app=FastAPI(title='Forge Énergie',version='0.1.0',lifespan=lifespan)
@@ -181,14 +202,123 @@ def dashboard(mode:str='demo',start_date:date|None=None,end_date:date|None=None,
 
 
 @app.get('/api/live')
-def live_state(mode: str = 'live'):
-    """Latest reading and its diagnostics only; never computes a period report."""
+def live_state(mode: str = 'live', pv: bool = False):
+    """Latest reading and its diagnostics only; never computes a period report.
+
+    ``pv=true`` adds the in-memory PV snapshot; the default payload is unchanged.
+    """
     source(mode)
     now = datetime.now(UTC)
     snapshot = store.latest(mode)
     config = select_tariff(store.versions(), now)
-    return {'snapshot': snapshot, 'diagnostics': analytics.snapshot_diagnostics(snapshot, synthetic=mode == 'demo'),
-            'current_period': period_at(config, now) if config else None, 'server_time': now.isoformat()}
+    payload = {'snapshot': snapshot, 'diagnostics': analytics.snapshot_diagnostics(snapshot, synthetic=mode == 'demo'),
+               'current_period': period_at(config, now) if config else None, 'server_time': now.isoformat()}
+    if pv:
+        payload['pv'] = pv_live()
+    return payload
+
+
+# ------------------------------------------------------------------ PV ----
+# Photovoltaic monitoring is decoupled from billing: nothing below reads or
+# writes PM5110 energy except the upstream coverage ratio (PV ÷ PM5110).
+
+def pv_live():
+    snapshot = pv_mqtt.COLLECTOR.snapshot()
+    snapshot['today'] = pv.cached('today', 20, pv.today_stats)
+    snapshot['calibration'] = pv.cached('calibration', 20, lambda: pv.get_meta('calibration'))
+    snapshot['provenance'] = pv.PROVENANCE_NOTE
+    snapshot['server_time'] = datetime.now(UTC).isoformat()
+    return pv.json_safe(snapshot)
+
+
+@app.get('/api/pv/live')
+def pv_live_state():
+    return pv_live()
+
+
+@app.get('/api/pv/summary')
+def pv_summary(start_date: date | None = None, end_date: date | None = None, include_estimated: bool | None = None,
+               resolution: Literal['auto', 'minute'] = 'auto'):
+    minute = resolution == 'minute'
+    if minute and (start_date is None or start_date != end_date):
+        raise HTTPException(422, 'Sélectionnez une seule journée pour le détail à la minute.')
+    start, end = bounds(start_date, end_date)
+    if include_estimated is None:
+        include_estimated = pv.get_settings()['pv_include_estimated']
+    return pv.json_safe(pv.summary(start, end, include_estimated=include_estimated, minute=minute))
+
+
+@app.get('/api/pv/export.csv')
+def pv_export(start_date: date | None = None, end_date: date | None = None, include_estimated: bool = True):
+    start, end = bounds(start_date, end_date)
+    result = pv.summary(start, end, include_estimated=include_estimated, with_pm5110=False)
+    out = StringIO(); writer = csv.writer(out, delimiter=';')
+    writer.writerow(['periode_Africa_Casablanca', 'pv_total_kWh', 'pv_mesure_kWh', 'pv_reconstitue_kWh',
+                     'puissance_moyenne_kW', 'provenance'])
+    labels = {'live': 'mesuré', 'estimated': 'reconstitué Open-Meteo', 'mixed': 'mesuré + reconstitué'}
+    for point in result['series']:
+        writer.writerow([point['timestamp'], round(point['pv_kwh'], 4), round(point['measured_kwh'], 4),
+                         round(point['estimated_kwh'], 4), round(point['pv_kw'], 4), labels[point['source']]])
+    return Response('\ufeff' + out.getvalue(), media_type='text/csv',
+                    headers={'Content-Disposition': 'attachment; filename="forge-production-pv.csv"'})
+
+
+def pv_job(function, **options):
+    try:
+        return pv.json_safe(function(live_sample=pv_mqtt.COLLECTOR.snapshot(), **options))
+    except pv_backfill.Busy as error:
+        raise HTTPException(409, str(error)) from None
+    finally:
+        pv.clear_cache()
+
+
+@app.post('/api/pv/backfill', dependencies=[Depends(admin)])
+def pv_backfill_run():
+    return pv_job(pv_backfill.run_backfill)
+
+
+@app.post('/api/pv/recalibrate', dependencies=[Depends(admin)])
+def pv_recalibrate():
+    return pv_job(pv_backfill.run_backfill, recalibrate=True)
+
+
+@app.post('/api/pv/import-csv', dependencies=[Depends(admin)])
+async def pv_import_csv(request: Request, naive_timezone: str = 'Africa/Casablanca'):
+    body = await request.body()
+    if len(body) > 25 * 1024 * 1024:
+        raise HTTPException(413, 'Fichier CSV trop volumineux (25 Mo maximum).')
+    if naive_timezone not in ('Africa/Casablanca', 'UTC'):
+        raise HTTPException(422, 'Fuseau des horodatages sans décalage : Africa/Casablanca ou UTC.')
+    try:
+        text = body.decode('utf-8-sig')
+        result = await run_in_threadpool(pv_backfill.import_csv, text, naive_timezone=naive_timezone)
+    except (UnicodeDecodeError, ValueError) as error:
+        raise HTTPException(422, str(error)) from None
+    pv.clear_cache()
+    return result
+
+
+@app.get('/api/settings')
+def get_app_settings():
+    return {'pv': pv.get_settings()}
+
+
+@app.put('/api/settings', dependencies=[Depends(admin)])
+def put_app_settings(payload: dict):
+    current = pv.get_settings()
+    try:
+        updated = pv.PvSettings.model_validate({**current, **(payload.get('pv') or {})})
+    except ValueError as error:
+        raise HTTPException(422, json.loads(error.json()) if hasattr(error, 'json') else str(error)) from None
+    saved = pv.save_settings(updated)
+    keys = ('pv_enabled', 'pv_mqtt_host', 'pv_mqtt_port', 'pv_mqtt_topic', 'pv_parse_mode', 'pv_array_index', 'pv_json_key')
+    reloaded = any(saved[key] != current[key] for key in keys)
+    if reloaded and pv_mqtt.collector_enabled():
+        pv_mqtt.COLLECTOR.reload(saved)   # Hot reload of the broker / topic / parsing.
+    if saved['pv_co2_factor_kg_kwh'] != current['pv_co2_factor_kg_kwh']:
+        pv.rebuild_all()
+    pv.clear_cache()
+    return {'pv': saved, 'collector_reloaded': reloaded}
 
 
 @app.get('/api/report')
@@ -326,11 +456,27 @@ def create_invoice(mode:str='demo',start_date:date|None=None,end_date:date|None=
 
 
 @app.get('/api/invoices/{invoice_id}.pdf')
-def download_invoice(invoice_id:str):
+def download_invoice(invoice_id:str,pv:bool=False,include_estimated:bool=True):
     with store.connect() as con:r=con.execute('SELECT report FROM invoices WHERE id=?',(invoice_id,)).fetchone()
     if not r:raise HTTPException(404,'Facture introuvable.')
-    data=make_pdf(json.loads(r[0]),invoice_id)
+    report=json.loads(r[0])
+    # Optional PV annex: the frozen billing report itself is never modified.
+    data=make_pdf(report,invoice_id,pv=pv_annex(report,include_estimated) if pv else None)
     return Response(data,media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="{invoice_id}.pdf"'})
+
+
+def pv_annex(report, include_estimated):
+    try:
+        start, end = parse_time(report['start']), parse_time(report['end'])
+        annex = pv.summary(start, end, include_estimated=include_estimated, with_series=False, with_pm5110=False)
+        energy = D(report['energy_kwh'])
+        annex['pm5110_kwh'] = energy
+        annex['coverage_percent'] = D(annex['pv_kwh']) / energy * 100 if energy > 0 else None
+        return pv.json_safe(annex)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('Annexe PV indisponible pour ce PDF.')
+        return None
 
 
 @app.get('/api/backup',dependencies=[Depends(admin)])

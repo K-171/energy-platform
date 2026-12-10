@@ -52,7 +52,7 @@ def safe(text):
     return str(text).translate(GLYPHS)
 
 
-def make_pdf(report, invoice_id):
+def make_pdf(report, invoice_id, pv=None):
     out = BytesIO()
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name='BodyCustom', fontName='Helvetica', fontSize=9, leading=14, textColor=INK, spaceAfter=6))
@@ -321,6 +321,40 @@ def make_pdf(report, invoice_id):
                                'Les scénarios peuvent se recouper ; à confirmer par une étude de faisabilité.', 'MutedCustom'))
         else:
             story.append(p('Aucune piste prioritaire détectée sur cette période.', 'MutedCustom'))
+
+    # ---------- 07 / Optional PV annex (upstream production, never part of the bill) ----------
+    if pv:
+        measured, estimated = pv.get('measured_kwh') or 0, pv.get('estimated_kwh') or 0
+        story.extend([CondPageBreak(330), p('07 / Production photovoltaïque - annexe hors facture', 'HeadingCustom'),
+                      callout('<b>Annexe informative.</b> ' + esc(pv.get('provenance', ''))
+                              + ' Les montants ci-dessus et le total calculé ne sont pas modifiés.',
+                              background=PAPER, border=SAGE),
+                      Spacer(1, 8),
+                      tiles([('Production PV', number(pv.get('pv_kwh')), 'kWh',
+                              f'Mesuré {number(measured)} · reconstitué {number(estimated)}'),
+                             ('Couverture solaire', value(pv.get('coverage_percent'), 1, missing='n.d.'),
+                              '%' if pv.get('coverage_percent') is not None else '', 'PV amont ÷ conso. PM5110'),
+                             ('Coût évité estimé', number(pv.get('avoided_cost_mad')), 'MAD', 'Tarif TTC par plage'),
+                             ('CO2 évité', number(pv.get('avoided_co2_kg'), 0), 'kg',
+                              f"{number(pv.get('co2_factor_kg_kwh'), 2)} kg/kWh")]),
+                      Spacer(1, 6)])
+        periods = pv.get('avoided_by_period_kwh') or {}
+        rows = [['Indicateur PV', 'Valeur', 'Provenance / méthode'],
+                ['Énergie PV mesurée (MQTT / import)', value(measured, 2, 'kWh'), 'Onduleur Huawei SUN2000, flux PvEnsam[9]'],
+                ['Énergie PV reconstituée', value(estimated, 2, 'kWh'),
+                 'Irradiance Open-Meteo calibrée' + (f" (k_eff {number((pv.get('calibration') or {}).get('k_eff_kwp'), 2)} kWp)"
+                                                    if (pv.get('calibration') or {}).get('k_eff_kwp') else '')],
+                ['Pic de production', value(pv.get('peak_kw'), 2, 'kW'),
+                 {'measured': 'mesuré', 'estimated': 'reconstitué'}.get(pv.get('peak_source'), '-')],
+                ['Répartition HC / HPL / HP', ' / '.join(number(periods.get(c), 1) for c in ('HC', 'HPL', 'HP')) + ' kWh',
+                 'Mêmes plages horaires que la facture'],
+                ['Santé onduleur vs campus', value((pv.get('fleet') or {}).get('health_pct'), 1, '%', missing='n.d.'),
+                 'Forge ÷ moyenne des 9 autres onduleurs'],
+                ['Alertes de sous-performance', str(pv.get('anomaly_count', 0)), pv.get('anomaly_rule', '-')]]
+        story.append(table(rows, [170, 110, CONTENT_W - 280], numeric=(1,), zebra=True, compact=True))
+        if estimated:
+            story.append(p('Les kWh reconstitués proviennent d’un modèle d’irradiance calibré sur les mesures; ce ne sont pas '
+                           'des mesures. Ils sont signalés séparément et ne servent à aucun calcul de facture.', 'MutedCustom'))
 
     def first_page(canvas, doc):
         canvas.saveState()

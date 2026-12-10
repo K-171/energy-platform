@@ -54,4 +54,4 @@ Installer les dépendances Python, copier l’interface compilée, créer un ser
 - Retour sur investissement à partir d’économies annuelles nettes et d’un coût d’investissement fourni.
 - Audit transformateurs, câbles, pompes et éclairage avec données physiques réelles.
 
-Huawei reste hors du périmètre actuel.
+Production PV Huawei SUN2000 : suivie séparément via MQTT (voir README, section « Production photovoltaïque »), sans effet sur la facturation PM5110.

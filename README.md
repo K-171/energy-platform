@@ -78,6 +78,18 @@ La version utilisée pendant la vérification est tzdata 2026.6. Elle inclut les
 
 Filtres : `mode=demo|live`, `start_date=AAAA-MM-JJ`, `end_date=AAAA-MM-JJ`. Dates civiles inclusives; le rapport retourne un début UTC inclusif et une fin UTC exclusive, plafonnée au moment présent. Maximum 93 jours.
 
+## Production photovoltaïque (toit Forge)
+
+L’onduleur Huawei SUN2000 de la Forge (`200.200.200.160`) injecte **en amont du PM5110** : le compteur mesure déjà la consommation brute de l’atelier (P min = 0 kW, export = 0 kWh). La production PV n’est donc **jamais ajoutée ni soustraite** de la consommation PM5110 ou des totaux ONEE. Elle est présentée à côté : production, couverture solaire du bâtiment (PV ÷ PM5110), coût évité estimé, CO₂ évité et santé de l’onduleur face aux 9 autres onduleurs du campus.
+
+- **Acquisition** : client MQTT 3.1.1 en Python standard (`backend/app/pv_mqtt.py`), abonnement seul au broker du campus `51.83.73.70:1883`, topic `PvEnsam`, indice `9` (`[aeee, civil, mathinfo, mecanique, materiaux, energetique, bibliotheque, scolarite, administration, forge]`). Aucun message n’est publié. Reconnexion avec attente exponentielle; sans Internet, l’état passe à « Hors ligne » sans affecter le PM5110 ni le tableau de bord.
+- **Stockage** (`backend/app/pv.py`) : tables additives `pv_readings` (minute mesurée, intégration trapézoïdale du flux 1 Hz), `pv_daily_checkpoints`, `pv_anomalies`, `app_settings`, `pv_meta`. Chaque ligne porte sa provenance `source` : `mqtt_live`, `imported_real` ou `estimated_openmeteo`. Une mesure remplace toujours une estimation; une estimation ne remplace jamais une mesure.
+- **Historique** (`backend/app/pv_backfill.py`) : aucune source historique réelle n’est accessible en lecture seule (le broker ne retient pas d’historique PvEnsam); un import CSV (`imported_real`) est prévu. Du `pv_backfill_start` (12/11/2026) au premier relevé MQTT, et pour toute coupure de plus de 30 min, la production est **reconstituée** à partir de l’irradiance Open-Meteo (plan 30° plein sud, Meknès) : `P = k_eff·G/1000·(1 − 0,004·max(0, T_cell − 25))`, `T_cell = T_amb + 0,025·G`. `k_eff` est la médiane des rapports mesure/modèle par quart d’heure de jour; au démarrage, il est provisoire (relevé courant, borné à 2–6 kWp, 4 kWp la nuit) puis recalibré automatiquement après 60 minutes de jour mesurées.
+- **Interface** : carte « Production solaire (toit Forge) » dans la vue d’ensemble, superposition ambre sur le profil énergétique (trait plein = mesuré, pointillé = reconstitué), page « Production solaire », section « Source photovoltaïque » dans Paramètres et annexe PDF facultative (`/api/invoices/{id}.pdf?pv=true`). Le PDF et le CSV de facturation par défaut restent inchangés.
+- **API** : `GET /api/pv/live`, `GET /api/pv/summary`, `GET /api/pv/export.csv`, `POST /api/pv/backfill`, `POST /api/pv/recalibrate`, `POST /api/pv/import-csv`, `GET/PUT /api/settings`, `GET /api/live?pv=true`.
+- **Ligne de commande** (dossier `backend`) : `python -m app.pv_backfill status|backfill|recalibrate|rebuild|import-csv FICHIER`.
+- Les tests désactivent le collecteur (`ENERGY_PV_COLLECTOR=0`); aucune connexion réseau n’est faite pendant `pytest`.
+
 ## Préparer la future acquisition
 
 La clé d’acquisition peut être fixée avec `ENERGY_INGEST_KEY`; sinon, le serveur utilise le secret généré dans `data/local-secret.txt`. Garder ce fichier privé. Une requête vers `/api/ingest` doit fournir l’en-tête `X-Ingest-Key` et le snapshot JSON de schéma 1. Les paramètres acceptent la session locale ou `X-Admin-Key`.
