@@ -1,124 +1,273 @@
 # Forge Énergie
 
-Plateforme locale de supervision et de simulation de facture énergétique pour le département Forge & Fonderie de l’ENSAM Meknès. Projet Professeur Hafiane. Première version, entièrement développée à partir des deux sources fournies.
+**A local-first industrial Energy Management System that runs on a single Raspberry Pi 4.** It turns a Schneider PowerLogic PM5110 meter into exact ONEE time-of-use billing, engineering analytics, photovoltaic and water telemetry, physics-backed AI forecasts and automated alerts, with no cloud account and no heavy ML stack.
 
-## Ouvrir immédiatement
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](backend/requirements.txt)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](backend/app/main.py)
+[![React 18 · TypeScript](https://img.shields.io/badge/React%2018-TypeScript-3178C6?logo=react&logoColor=white)](frontend/package.json)
+[![SQLite (WAL)](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](backend/app/store.py)
+[![Raspberry Pi 4](https://img.shields.io/badge/Raspberry%20Pi-4-A22846?logo=raspberrypi&logoColor=white)](deploy/pi/README.md)
+[![Tests: 331 passing](https://img.shields.io/badge/tests-331%20passing-2E7D32)](#deep-dive-reference)
 
-Ouvrir **Forge-Energie-Preview.html** dans un navigateur. Ce fichier autonome contient l’interface et quatre périodes capturées par le vrai moteur Python : aujourd’hui, 7 jours, mois en cours et 60 jours. Les prix et horaires sont fictifs. Les données restent figées; les dates libres, la sauvegarde SQLite et l’enregistrement des paramètres nécessitent le serveur. Les PDF inclus sont de vrais exports calculés par le moteur. Le petit simulateur du fichier autonome utilise seulement les prix de démonstration initiaux; les calculs financiers de l’application serveur utilisent Decimal. Les simulateurs de compensation réactive et de puissance souscrite reprennent hors ligne les mêmes formules que le serveur; le journal d’activité y reste en lecture seule. Régénérer l’aperçu : `npm run build` dans `frontend`, puis `python build_preview.py` (idéalement avec `ENERGY_DATA_DIR` pointant vers un dossier vide, pour un aperçu purement démonstratif).
+**[Features](#features)** · **[Architecture](#architecture)** · **[Screenshots](#screenshots)** · **[Quick Start](#quick-start)** · **[Configuration](#site-configuration)** · **[API](#deep-dive-reference)**
 
-## Lancer l’application complète sous Windows
+> [!NOTE]
+> The web interface is in **French**: it was built for the Forge & Foundry workshop of ENSAM Meknès, Morocco. This documentation, the code, its comments and the API are written so that international readers can follow them.
 
-1. Double-cliquer sur **Start-Platform.cmd**.
-2. Le script prépare Python si nécessaire, lance le serveur en arrière-plan et ouvre **http://127.0.0.1:8088**.
-3. La première préparation peut nécessiter Internet pour installer les dépendances Python. Le frontend compilé est inclus : Node n’est pas requis pour utiliser cette version compilée.
-4. Pour arrêter : `powershell -File .\Stop-Platform.ps1`.
+![Forge Énergie overview: grouped sidebar, KPI cards, live electricity, solar, water and alert tiles, and the rooftop PV card](docs/screenshots/overview.png)
 
-Prérequis : Python 3.11 ou plus récent. Pour modifier/recompiler l’interface : Node.js 20.19+ et npm. Les environnements spécifiques à la session ne sont pas inclus dans l’archive.
+<sub>All screenshots show **synthetic demonstration data** (electrical, PV and water) with fictitious tariffs and placeholder MQTT names (`mqtt.example.local`, `campus/pv`, `campus/water`). No real site data or infrastructure appears. A fresh clone starts with both MQTT collectors idle (« Non configuré ») until a broker is configured.</sub>
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8088 --loop asyncio --http h11
+---
+
+## Features
+
+| Layer | What it does |
+|---|---|
+| **Metering & billing** | Ingests Schneider PowerLogic **PM5110** snapshots pushed by a Node-RED bridge (Modbus RTU). Bills from the meter's **energy index** using exact `Decimal` arithmetic (`ROUND_HALF_UP`, 0.01 MAD per line) across ONEE time-of-use periods **HC / HPL / HP**, with seasonal schedules and **versioned, immutable tariffs**. Invoices are **frozen** with their tariff versions and exported as PDF or CSV. Civil time follows `Africa/Casablanca` from the pinned `tzdata` package (DST included), and each invoice records its `tzdata` version. |
+| **Engineering analytics** *(Wave 1)* | Three-phase **unbalance** (NEMA), reactive energy and ONEE **cos φ** audit with capacitor-bank sizing, including a **capacitive `Q < 0` safety rule**: no capacitors are recommended when the load is already capacitive. Also: 10-minute **load-duration curve** with the cost-optimal **subscribed power `P_s`**, a **BESS replay and load-shifting simulator**, **ISO 50001** CUSUM with an EnPI activity journal, and Raspberry Pi hardware health. |
+| **Physics-backed AI & solar** *(Wave 2 / 2.1)* | **48-hour load and PV forecasts** driven by Open-Meteo irradiance and calibrated against the measured inverter (a ridge model is kept only if it beats the physical model out-of-sample). **Anomaly detection** for a sparse workshop: phantom loads, surges and reactive drift, judged against active-hour baselines. **PV inverter fleet health** with soiling tracking. Deterministic **k-means++ NILM-lite** machine-regime disaggregation. All of it is pure Python, with no NumPy, scikit-learn or GPU. |
+| **Water, alerts & UX** *(Wave 3 / 3.1)* | **Subscribe-only MQTT 3.1.1 collectors** in the standard library for PV and water flowmeters: they never publish to the campus broker. **Night-time leak and burst watchdog** with Minimum Night Flow (**MNF**) tracking. Unified **Alert Center** with optional **Telegram / HMAC-signed webhook** push, which is **off by default** and SSRF-protected (HTTPS only; private, loopback and link-local targets refused). A **10-view grouped, tabbed React UI** with deep links. |
+
+Built to be honest about its data: missing intervals stay `null` and are never filled in, estimates are labelled with their provenance, and totals are flagged **partial** whenever coverage is incomplete.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph FIELD["Field layer"]
+        PM["Schneider PM5110<br/>(Modbus RTU)"]
+        NR["Node-RED bridge"]
+        BROKER["Campus MQTT broker<br/>(read-only subscribe)"]
+    end
+
+    subgraph EDGE["Edge server · Raspberry Pi 4 (~77 MB RAM)"]
+        API["FastAPI<br/>POST /api/ingest"]
+        COL["PV & water collectors<br/>(MQTT 3.1.1, stdlib)"]
+        DB[("SQLite (WAL)")]
+        BILL["Billing & PDF"]
+        ENG["Engineering & BESS"]
+        AI["AI / ML worker"]
+        WATCH["Water watchdog &<br/>alert dispatcher"]
+    end
+
+    subgraph CLIENT["Client layer"]
+        SPA["React + TypeScript SPA<br/>10 grouped views · live polling"]
+        PREVIEW["Offline portable preview<br/>(single HTML file)"]
+        PUSH["Telegram / webhook push<br/>(optional, off by default)"]
+    end
+
+    PM --> NR
+    NR -- "JSON snapshot" --> API
+    BROKER -. "subscribe only" .-> COL
+    API --> DB
+    COL --> DB
+    DB --> BILL
+    DB --> ENG
+    DB --> AI
+    DB --> WATCH
+    BILL --> SPA
+    ENG --> SPA
+    AI --> SPA
+    WATCH --> SPA
+    WATCH -. "HTTPS" .-> PUSH
+    BILL -. "captured reports" .-> PREVIEW
 ```
 
-Le serveur écoute uniquement sur la machine locale. Aucun compte cloud n’est nécessaire. La simulation crée environ 60 jours de mesures à la minute dans `data/energy.sqlite3`, puis complète l’historique à chaque consultation. L’interface consulte les données toutes les 30 secondes; les mesures simulées changent à la minute. Les sources demo et live sont séparées.
+- **One process, one file.** FastAPI serves the compiled SPA and the REST API. Every module reads and writes the same SQLite database in WAL mode, so readers never block the one-minute ingestion writes.
+- **Background workers are optional.** The AI worker, both MQTT collectors and the alert dispatcher can each be disabled with an `ENERGY_*` flag. The test suite runs with all of them off and opens no network connection.
+- **PV never touches billing.** The rooftop inverter injects *upstream* of the PM5110, so PV production is shown next to the bill (coverage, avoided cost, CO₂) and is never added to or subtracted from metered consumption.
 
-## Ce qui fonctionne
+---
 
-- Sept écrans en français : vue d’ensemble, supervision électrique, consommation, coûts, facture, optimisation et paramètres.
-- Interface adaptée aux petites et grandes largeurs; navigation au clavier et réduction des animations selon les préférences système. La vérification visuelle en navigateur reste à effectuer.
-- Puissances P/Q/S, courants et tensions par phase, PF et fréquence simulés avec cohérence physique sous hypothèse sinusoïdale.
-- Index importés comme source principale; consommation connue, énergie répartie et énergie non répartie affichées séparément.
-- Plages HC/HPL/HP saisonnières, dates d’effet, versions immuables et distinction HT/TTC.
-- Frais fixes et prime de puissance facultatifs avec politique d’imputation explicite et prorata civil mensuel.
-- PDF téléchargeables contenant index, montants, graphique, sources tarifaires et limites. Les factures générées figent le calcul et les versions tarifaires.
-- CSV, sauvegarde SQLite cohérente, comparaison avec condition d’équivalence de production et simulateur de déplacement de charge.
-- Détection des index décroissants, doublons, valeurs non finies, blocs périmés, retards et écarts de consommation suspects.
-- API d’ingestion compatible avec le JSON de la fonction Node-RED fournie; le flow original reste inchangé.
+## Screenshots
 
-## Conventions d’ingénierie
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/solar.png"><img src="docs/screenshots/solar.png" alt="Solar production: measured PV profile and inverter health against the campus fleet"></a></td>
+    <td width="50%"><a href="docs/screenshots/water.png"><img src="docs/screenshots/water.png" alt="Water and leaks: live flowmeter, night-leak watchdog and volume history"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Solar production</b>: measured PV profile, live inverter output benchmarked against the campus fleet, and the calibrated <code>k_eff</code>.</sub></td>
+    <td align="center"><sub><b>Water & leaks</b>: live flowmeter on a read-only MQTT subscription, night-leak watchdog, and hourly volumes with a past leak episode flagged in red.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/electrical.png"><img src="docs/screenshots/electrical.png" alt="Electrical supervision: power quality and cos φ compensation"></a></td>
+    <td width="50%"><a href="docs/screenshots/optimization.png"><img src="docs/screenshots/optimization.png" alt="Optimisation: load-duration curve and optimal subscribed power"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Electrical supervision</b>: ONEE-weighted cos φ, reactive energy, capacitor-bank sizing and explicit « non mesuré » flags for registers the acquisition does not poll.</sub></td>
+    <td align="center"><sub><b>Optimisation</b>: 10-minute load-duration curve, top-10 demand peaks colour-coded by tariff period, and the cost-optimal subscribed power.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/intelligence.png"><img src="docs/screenshots/intelligence.png" alt="Intelligence IA: 48-hour load and PV forecast"></a></td>
+    <td width="50%"><a href="docs/screenshots/invoice.png"><img src="docs/screenshots/invoice.png" alt="Energy invoice: index reconciliation and ONEE time-of-use breakdown"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Intelligence IA</b>: 48-hour workshop load and PV forecast over ONEE peak hours, with a ridge model kept only because it beat the physical model out-of-sample, and recommended solar slots.</sub></td>
+    <td align="center"><sub><b>Energy invoice</b>: index reconciliation, HC / HP / HPL breakdown with tariff versions, and a frozen, downloadable PDF.</sub></td>
+  </tr>
+</table>
 
-- kW : puissance active; kWh : énergie; kvar : réactif; kVA : apparent; MAD : monnaie.
-- Les heures et index du bloc énergie utilisent `block_status.energy.last_read_at`, pas seulement l’heure d’assemblage du snapshot.
-- Les intervalles de plus de 120 s restent connus par différence d’index, mais sont exclus de l’allocation tarifaire. Aucun profil de charge n’est inventé pour les combler.
-- Pour les petits intervalles traversant une limite tarifaire ou une limite de rapport sans index exact, l’énergie est proratisée dans le temps. Cette partie est explicitement estimée; son incertitude ne peut pas être quantifiée sans informations supplémentaires.
-- Les index décroissants ne produisent pas de consommation négative. Le moteur expose une fonction de rollover vérifié, mais aucun module de compteur n’est présumé dans l’acquisition réelle.
-- Les sauts d’index correspondant à une puissance moyenne supérieure à dix fois la plus grande des puissances aux deux extrémités, plus 10 kW, sont mis à l’écart et signalés. C’est un contrôle de cohérence à vérifier, pas une limite matérielle validée du départ.
-- Les grands écarts de données rendent la puissance moyenne de période indisponible. Les trous de série restent `null` et ne deviennent pas des consommations nulles.
-- L’intégration trapézoïdale est fournie comme fonction de repli testée, mais n’est jamais activée silencieusement dans les factures.
-- Aucun coefficient TC supplémentaire n’est appliqué. Le réglage réel du PM5110 doit être vérifié sur site.
-- Le PF instantané, sa moyenne et la demande historique active ne sont pas utilisés comme données contractuelles de facturation.
-- Les montants sont calculés en Decimal et arrondis HALF_UP à 0,01 MAD par ligne HT et TVA. Les graphiques de dépenses peuvent présenter un écart d’arrondi au centime par rapport au total des lignes de facture.
-- Une facture sans couverture complète ou avec énergie non répartie affiche un total **partiel**.
-- Les charges mensuelles sont proratisées par fraction de mois civil, en tenant compte de la durée réelle du mois et des changements d’heure. Ce modèle doit être confirmé dans le contrat; il ne prétend pas représenter tous les contrats marocains.
+---
 
-## Heure légale et traçabilité
+## Quick Start
 
-L’horodatage stocké est UTC. Le moteur charge explicitement les règles **Africa/Casablanca** du paquet Python tzdata, au lieu de dépendre des règles éventuellement anciennes du système. L’API `/api/calendar` transmet ces règles au navigateur : les calculs et les dates affichées restent alignés même si le navigateur possède un ancien calendrier. Les factures figent la version tzdata et leurs dates civiles.
+### 1. Instant offline preview (zero install)
 
-La version utilisée pendant la vérification est tzdata 2026.6. Elle inclut les évolutions de l’heure légale annoncées par IANA, dont le changement de septembre 2026. Sources techniques : https://www.iana.org/time-zones/releases et https://lists.iana.org/hyperkitty/list/tz%40iana.org/thread/NVHSX2PAQIT44U5FCCEVNJJYXQMMTJSA/. La plage de règles transmise à l’interface couvre 2020–2035; la version actuelle de l’application est destinée à des mesures contemporaines.
+Open **[`Forge-Energie-Preview.html`](Forge-Energie-Preview.html)** in any browser. This single self-contained file embeds the UI with four periods (today, 7 days, this month, 60 days) captured from the real Python engine on synthetic data, plus genuine PDF exports. Its data is frozen: custom dates, settings, the AI, PV and water pages, and alerts need the server.
 
-## API
+### 2. Run locally (Windows / Linux / macOS)
 
-| Méthode | Route | Usage |
-|---|---|---|
-| GET | `/api/health` | État du service |
-| GET | `/api/calendar` | Règles civiles et version tzdata |
-| POST | `/api/session` | Session administrateur locale, cookie HttpOnly/SameSite Strict |
-| GET | `/api/dashboard` | Instantané et indicateurs jour/mois/période |
-| GET | `/api/report` | Rapport calculé |
-| GET / POST | `/api/tariffs` | Historique / nouvelle version tarifaire |
-| POST | `/api/ingest` | Snapshot Node-RED authentifié |
-| POST | `/api/invoices` | Figer une facture |
-| GET | `/api/invoices/{id}.pdf` | Télécharger le document figé |
-| GET | `/api/export.csv` | Historique agrégé |
-| GET | `/api/backup` | Copie cohérente de SQLite |
-| POST | `/api/optimize/shift` | Économies sur charges d’énergie |
-| POST | `/api/compare` | Comparaison sous conditions équivalentes ou normalisation de production |
+**Windows:** double-click **`Start-Platform.cmd`**. On first run it creates a Python environment, installs dependencies, builds the frontend if Node.js is present, starts the server in the background and opens <http://127.0.0.1:8088>. To stop it, run `powershell -File .\Stop-Platform.ps1`.
 
-Filtres : `mode=demo|live`, `start_date=AAAA-MM-JJ`, `end_date=AAAA-MM-JJ`. Dates civiles inclusives; le rapport retourne un début UTC inclusif et une fin UTC exclusive, plafonnée au moment présent. Maximum 93 jours.
+**Any platform:** requires Python 3.11+, plus Node.js 20.19+ once to build the UI (`frontend/dist/` is not committed).
 
-## Production photovoltaïque (toit Forge)
+```bash
+python -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r backend/requirements.txt
+(cd frontend && npm ci && npm run build)
+python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8088 --loop asyncio --http h11
+```
 
-L’onduleur Huawei SUN2000 de la Forge injecte **en amont du PM5110** : le compteur mesure déjà la consommation brute de l’atelier (P min = 0 kW, export = 0 kWh). La production PV n’est donc **jamais ajoutée ni soustraite** de la consommation PM5110 ou des totaux ONEE. Elle est présentée à côté : production, couverture solaire du bâtiment (PV ÷ PM5110), coût évité estimé, CO₂ évité et santé de l’onduleur face aux 9 autres onduleurs du campus.
+The server listens on loopback only. The **acquisition** (`live`) source stays empty until real snapshots arrive. The deterministic 60-day **demo** source (`mode=demo` on the API) is kept strictly separate, and demo data must never be imported as real measurements.
 
-- **Acquisition** : client MQTT 3.1.1 en Python standard (`backend/app/pv_mqtt.py`), abonnement seul au broker du campus `<MQTT_BROKER_HOST>:1883`, topic `<PV_TOPIC>`, indice `9` (`[aeee, civil, mathinfo, mecanique, materiaux, energetique, bibliotheque, scolarite, administration, forge]`). Aucun message n’est publié. Reconnexion avec attente exponentielle; sans Internet, l’état passe à « Hors ligne » sans affecter le PM5110 ni le tableau de bord.
-- **Stockage** (`backend/app/pv.py`) : tables additives `pv_readings` (minute mesurée, intégration trapézoïdale du flux 1 Hz), `pv_daily_checkpoints`, `pv_anomalies`, `app_settings`, `pv_meta`. Chaque ligne porte sa provenance `source` : `mqtt_live`, `imported_real` ou `estimated_openmeteo`. Une mesure remplace toujours une estimation; une estimation ne remplace jamais une mesure.
-- **Historique** (`backend/app/pv_backfill.py`) : aucune source historique réelle n’est accessible en lecture seule (le broker ne retient pas d’historique PV); un import CSV (`imported_real`) est prévu. Du `pv_backfill_start` (12/11/2026) au premier relevé MQTT, et pour toute coupure de plus de 30 min, la production est **reconstituée** à partir de l’irradiance Open-Meteo (plan 30° plein sud, Meknès) : `P = k_eff·G/1000·(1 − 0,004·max(0, T_cell − 25))`, `T_cell = T_amb + 0,025·G`. `k_eff` est la médiane des rapports mesure/modèle par quart d’heure de jour; au démarrage, il est provisoire (relevé courant, borné à 2–6 kWp, 4 kWp la nuit) puis recalibré automatiquement après 60 minutes de jour mesurées.
-- **Interface** : carte « Production solaire (toit Forge) » dans la vue d’ensemble, superposition ambre sur le profil énergétique (trait plein = mesuré, pointillé = reconstitué), page « Production solaire », section « Source photovoltaïque » dans Paramètres et annexe PDF facultative (`/api/invoices/{id}.pdf?pv=true`). Le PDF et le CSV de facturation par défaut restent inchangés.
-- **API** : `GET /api/pv/live`, `GET /api/pv/summary`, `GET /api/pv/export.csv`, `POST /api/pv/backfill`, `POST /api/pv/recalibrate`, `POST /api/pv/import-csv`, `GET/PUT /api/settings`, `GET /api/live?pv=true`.
-- **Ligne de commande** (dossier `backend`) : `python -m app.pv_backfill status|backfill|recalibrate|rebuild|import-csv FICHIER`.
-- Les tests désactivent le collecteur (`ENERGY_PV_COLLECTOR=0`); aucune connexion réseau n’est faite pendant `pytest`.
+### Site configuration
 
-## Configuration du site (broker MQTT et topics)
+No broker address or real topic is committed. The PV and water collectors resolve their settings in this order:
 
-Aucune adresse de broker ni aucun topic réel ne figure dans le dépôt. Les collecteurs PV et eau lisent, par ordre de priorité : les valeurs enregistrées par un administrateur dans **Paramètres & tarifs → Sources (PV & Eau)** (table SQLite `app_settings`), puis les variables d’environnement documentées dans [`.env.example`](.env.example) (`ENERGY_MQTT_HOST`, `ENERGY_MQTT_PORT`, `ENERGY_PV_TOPIC`, `ENERGY_PV_ARRAY_INDEX`, `ENERGY_WATER_TOPIC`, `ENERGY_WATER_ARRAY_INDEX`, `ENERGY_WATER_JSON_KEYS`), puis des valeurs neutres (`campus/pv`, `campus/water`, hôte vide). **Hôte vide = collecteurs inactifs** (« Non configuré ») : aucune connexion, aucune boucle de reconnexion, aucune alerte « hors ligne ». Sur la Pi, `deploy/pi/run-forge.sh` lit ces variables depuis `~/.forge-energy/forge.env` (lignes `ENERGY_*=valeur`, jamais exécutées comme du shell).
+1. **`Paramètres & tarifs → Sources (PV & Eau)`**: values saved by an administrator in the SQLite `app_settings` table always win.
+2. **Environment variables**, documented in [`.env.example`](.env.example): `ENERGY_MQTT_HOST`, `ENERGY_MQTT_PORT`, `ENERGY_PV_TOPIC`, `ENERGY_PV_ARRAY_INDEX`, `ENERGY_WATER_TOPIC`, `ENERGY_WATER_ARRAY_INDEX`, `ENERGY_WATER_JSON_KEYS`. On the Pi, `deploy/pi/run-forge.sh` reads them from `~/.forge-energy/forge.env`, accepting only `ENERGY_*=value` lines and never executing the file as shell.
+3. **Neutral defaults** (`campus/pv`, `campus/water`, empty host). An **empty host keeps both collectors idle** (« Non configuré »): no socket, no reconnect loop, no « offline » alert.
 
-## Préparer la future acquisition
+Background workers can be switched off individually with `ENERGY_PV_COLLECTOR=0`, `ENERGY_WATER_COLLECTOR=0`, `ENERGY_ALERT_DISPATCHER=0` and `ENERGY_AI_WORKER=0`. `ENERGY_DATA_DIR` relocates the database and the local secret.
 
-La clé d’acquisition peut être fixée avec `ENERGY_INGEST_KEY`; sinon, le serveur utilise le secret généré dans `data/local-secret.txt`. Garder ce fichier privé. Une requête vers `/api/ingest` doit fournir l’en-tête `X-Ingest-Key` et le snapshot JSON de schéma 1. Les paramètres acceptent la session locale ou `X-Admin-Key`.
+### Raspberry Pi production deployment
 
-Le flow Node-RED fourni n’est pas modifié et ne pousse pas encore vers cette API. L’ajout d’une passerelle de transmission sera une étape séparée lorsque l’accès au Raspberry sera disponible. Aucun SSH ni accès matériel n’a été effectué.
+On the Pi, Forge Énergie runs as the `forge-energy.service` systemd unit behind the `run-forge.sh` launcher. Node-RED posts PM5110 snapshots to `http://127.0.0.1:8088/api/ingest` over loopback with an `X-Ingest-Key`, and a laptop views the dashboard through an SSH port forward. Each release wave ships as a ZIP plus an idempotent installer. The installer:
 
-Le mode acquisition affiche un état vide jusqu’à la réception de mesures réelles. Ne pas importer des mesures de démonstration comme des mesures réelles.
+- backs up first and fingerprints billing results;
+- checks latency, memory and bit-for-bit parity;
+- rolls back automatically on any failed check.
 
-## Validation
+Full procedure: **[`deploy/pi/README.md`](deploy/pi/README.md)**.
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest backend\tests -q
+---
+
+## Deep-dive reference
+
+<details>
+<summary><b>Engineering & billing conventions</b></summary>
+
+<br>
+
+- **Units.** kW = active power, kWh = energy, kvar / kvarh = reactive, kVA = apparent, MAD = currency.
+- **Index reconciliation.** Energy comes from differences in the meter's energy index, timestamped by `block_status.energy.last_read_at` rather than by snapshot assembly time. The UI shows **known energy**, **allocated energy** and **unallocated energy** separately.
+- **Gaps are never invented.** Intervals longer than 120 s remain known by index difference but are excluded from tariff allocation. No load profile is invented to fill them, and missing series points stay `null` instead of becoming zero.
+- **Boundary proration.** A short interval that crosses a tariff or report boundary without an exact index is prorated over time and explicitly flagged as estimated.
+- **Decreasing indexes** never produce negative consumption. A tested rollover function exists, but no rollover is assumed in real acquisition.
+- **Implausible jumps are quarantined.** A jump whose average power exceeds ten times the larger endpoint power plus 10 kW is set aside and reported.
+- **Money.** `Decimal` throughout, rounded `ROUND_HALF_UP` to 0.01 MAD per line, both before tax (HT) and for VAT (TVA). An invoice without full coverage, or with unallocated energy, shows a **partial** total. Monthly fixed charges are prorated by civil-month fraction, accounting for month length and DST.
+- **Not used for billing:** instantaneous power factor and historical demand. No extra CT ratio is applied; the PM5110 configuration must be verified on site.
+- **cos φ and the capacitive rule.** cos φ is weighted the ONEE way, from active and reactive energy over active hours. When capacitive energy dominates (`Q < 0`), the audit **refuses** to size a capacitor bank, because added capacitance would worsen the phase shift.
+- **PV non-interference.** The inverter injects upstream of the PM5110, so PV is reported beside the bill and never netted against it. Each PV row carries its provenance (`mqtt_live`, `imported_real` or `estimated_openmeteo`). A measurement always replaces an estimate, and an estimate never replaces a measurement.
+- **Legal time.** Timestamps are stored in UTC. Rules for `Africa/Casablanca` come from the pinned `tzdata` Python package, not the host OS. `/api/calendar` ships the same rules to the browser so both sides agree, and frozen invoices record their `tzdata` version.
+
+</details>
+
+<details>
+<summary><b>REST API reference</b></summary>
+
+<br>
+
+Common filters: `mode=demo|live`, `start_date=YYYY-MM-DD` and `end_date=YYYY-MM-DD`. Dates are inclusive civil dates, reports return a UTC `[start, end)` window capped at *now*, and a period is at most 93 days. Write routes require the local admin session cookie or `X-Admin-Key`.
+
+| Domain | Method | Route | Purpose |
+|---|---|---|---|
+| **Core** | GET | `/api/health` · `/api/calendar` | Service status · civil-time rules and `tzdata` version |
+| | POST | `/api/session` | Local admin session (HttpOnly, SameSite=Strict cookie) |
+| | GET | `/api/dashboard` · `/api/live` · `/api/report` | Snapshot + KPIs · live state · computed report |
+| | POST | `/api/ingest` | Authenticated Node-RED snapshot (`X-Ingest-Key`, schema 1) |
+| **Billing** | GET / POST | `/api/tariffs` | Tariff history / new immutable tariff version |
+| | POST | `/api/invoices` | Freeze an invoice |
+| | GET | `/api/invoices/{id}.pdf` | Download the frozen PDF (`?pv=true` adds the PV annex) |
+| | GET | `/api/export.csv` · `/api/backup` | Aggregated CSV · consistent SQLite copy |
+| | POST | `/api/optimize/shift` · `/api/optimize/compensation` · `/api/optimize/subscribed-power` · `/api/compare` | Load shifting · reactive compensation · subscribed power · like-for-like comparison |
+| | GET / POST / DELETE | `/api/activities` | Activity journal (EnPI normalisation) |
+| **PV** | GET | `/api/pv/live` · `/api/pv/summary` · `/api/pv/export.csv` | Live inverter · period summary · CSV |
+| | POST | `/api/pv/backfill` · `/api/pv/recalibrate` · `/api/pv/import-csv` | Open-Meteo reconstruction · recalibrate `k_eff` · import real history |
+| **Engineering** *(Wave 1)* | GET | `/api/engineering/power-quality` · `/api/engineering/demand-contract` · `/api/engineering/cusum` | Unbalance and cos φ · load-duration curve and optimal `P_s` · ISO 50001 CUSUM |
+| | POST | `/api/engineering/simulate-bess` | BESS replay on measured load |
+| | GET / PUT | `/api/engineering/settings` | Engineering assumptions |
+| | GET | `/api/system/health` | Raspberry Pi hardware health |
+| **AI** *(Wave 2)* | GET | `/api/ai/status` · `/api/ai/forecast` · `/api/ai/anomalies` · `/api/ai/pv-health` · `/api/ai/regimes` · `/api/ai/brief` | Worker status · 48 h forecast · anomalies · fleet health and soiling · NILM-lite regimes · audit brief |
+| | POST / PUT | `/api/ai/recompute` · `/api/ai/anomalies/{id}/ack` · `/api/ai/regimes/labels` | Recompute now · acknowledge · rename regimes |
+| | GET / PUT | `/api/ai/settings` | AI settings |
+| **Water & alerts** *(Wave 3)* | GET | `/api/water/live` · `/api/water/history` | Flowmeter state and leak / burst watchdog · volumes, peaks, nightly MNF and leak episodes (1–60 days) |
+| | GET / PUT | `/api/water/settings` | Water source and thresholds |
+| | GET | `/api/alerts` · `/api/alerts/dispatches` | Unified alert feed · push delivery log |
+| | POST | `/api/alerts/{fingerprint}/ack` · `/api/alerts/test` | Acknowledge · send a test push |
+| | GET / PUT | `/api/alerts/settings` · `/api/settings` | Push settings (secrets never returned) · PV and site settings |
+
+</details>
+
+<details>
+<summary><b>Repository structure</b></summary>
+
+<br>
+
+```text
+energy-platform/
+├── backend/
+│   ├── app/
+│   │   ├── main.py            # FastAPI routes, static SPA, worker lifecycle
+│   │   ├── store.py           # SQLite (WAL) schema, ingestion, demo seed
+│   │   ├── engine.py          # Index-based Decimal billing engine
+│   │   ├── analytics.py       # Reports, coverage, heatmaps, tariff simulation
+│   │   ├── pdf.py             # Frozen invoice PDFs (ReportLab)
+│   │   ├── engineering.py     # Wave 1: power quality, demand contract, BESS, CUSUM, Pi health
+│   │   ├── ml_engine.py       # Wave 2: forecasts, anomalies, PV health, NILM-lite, brief
+│   │   ├── pv.py · pv_mqtt.py · pv_backfill.py   # PV storage, subscribe-only collector, Open-Meteo backfill
+│   │   ├── water_mqtt.py      # Wave 3: water collector, leak/burst watchdog, MNF
+│   │   ├── alerts.py          # Wave 3: unified alerts, Telegram/webhook dispatcher
+│   │   └── site_defaults.py   # ENERGY_* environment fallbacks for site settings
+│   └── tests/                 # pytest suite (no sockets, no network)
+├── frontend/
+│   ├── src/                   # React 18 + TypeScript views, models and styles
+│   └── tests/                 # node --test suites for the pure UI models
+├── deploy/pi/                 # Pi launcher, systemd service, per-wave installers with rollback
+├── lab/                       # Node-RED lab bridge flow and helper script
+├── sources/                   # Original Node-RED PM5110 monitoring flow and its requirements
+├── Forge-Energie-Preview.html # Self-contained offline preview
+├── build_preview.py           # Regenerates the preview from the compiled UI
+├── Start-Platform.cmd / .ps1  # Windows one-click launcher (+ Stop-Platform.ps1)
+└── .env.example               # Documented site configuration
+```
+
+</details>
+
+<details>
+<summary><b>Testing & verification</b></summary>
+
+<br>
+
+```bash
+# Backend: 279 tests (billing, DST, tariffs, ingestion, PDF, engineering, AI, PV, water, alerts, security)
+python -m pytest backend/tests -q
+
+# Frontend: type-check and production build, then 52 tests on the pure UI models
 cd frontend
 npm ci
 npm run build
+npm test
 ```
 
-41 tests passent lors de la livraison initiale : calculs physiques, intégration de repli, reset/rollover, données absentes, transitions de tarifs et de saisons, changements d’heure réels, révisions en cours de période, HT/TTC, agrégation, normalisation de production, snapshots de factures, sauvegarde et contrôles d’accès. Les tests des endpoints sont des intégrations de fonctions sans socket.
+**331 tests in total** (279 backend + 52 frontend). The backend suite disables every background worker and opens no socket or network connection, and the `site_defaults` tests check that an unconfigured collector never connects. To regenerate the offline preview from a clean demo database, run `npm run build` in `frontend`, then `python build_preview.py` with `ENERGY_DATA_DIR` pointing at an empty folder.
 
-Le frontend passe la compilation TypeScript et la construction de production. Le PDF a été rendu et contrôlé sur ses deux pages.
+</details>
 
-**Limite de vérification :** l’environnement de construction interdit les connexions localhost et l’ouverture du fichier HTML dans le navigateur automatisé. Le lancement HTTP réel, les téléchargements via navigateur et le contrôle visuel desktop/mobile ne sont donc pas déclarés vérifiés. Après démarrage local, exécuter `powershell -File .\Verify-HTTP.ps1`, puis vérifier les sept écrans à 1440 px et 390 px de largeur.
+---
 
-## Prochaine étape
-
-Voir **ROADMAP.md**. Avant toute exploitation contractuelle, obtenir la facture/contrat ENSAM, confirmer le fournisseur, la catégorie, les prix, les heures, les taxes et la politique d’imputation. Les pénalités restent indisponibles faute d’énergie réactive et de demande contractuelle vérifiées. Compensation réactive, consommation spécifique et retour sur investissement sont des extensions, pas des équipements dimensionnés.
-
-Pour le Raspberry Pi, utiliser le frontend déjà compilé et FastAPI/SQLite. Une mise à disposition sur le réseau du laboratoire nécessitera une configuration d’accès adaptée, un reverse proxy et une stratégie de sauvegarde/rotation; la présente version demeure locale.
+<sub>Forge Énergie, the Prof. Hafiane project, built for the Forge & Foundry department of ENSAM Meknès. See [`ROADMAP.md`](ROADMAP.md) for next steps. Contract prices, schedules and taxes must be confirmed against the real ONEE contract before any contractual use.</sub>
