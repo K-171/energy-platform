@@ -139,3 +139,24 @@ test('the water page has its three sections, the period selector and the honest 
   assert.ok(page.includes("api<WaterLive>('/water/live')") && page.includes("'/water/history?days='+days"));
   assert.ok(page.includes('startPolling(refresh,15000,last)'));
 });
+
+test('the water history card shows the active step next to the period buttons', async () => {
+  const { WATER_STEP_LABEL, waterStep } = await loadSource('waterModel');
+  assert.deepEqual(WATER_STEP_LABEL, { hour: 'Pas : 1 h', day: 'Pas : 1 jour' });
+  // Server rule (water_mqtt.history): hourly up to 7 days, daily beyond.
+  assert.deepEqual([1, 7, 30].map(days => waterStep(days)), ['hour', 'hour', 'day']);
+  assert.equal(waterStep(30, { days: 30, resolution: 'day' }), 'day');
+  // While the 30 j request is in flight the card still holds the 7 j payload: never show its stale step.
+  assert.equal(waterStep(30, { days: 7, resolution: 'hour' }), 'day');
+  assert.equal(waterStep(1, { days: 30, resolution: 'day' }), 'hour');
+  const page = await readFile(new URL('../src/Water.tsx', import.meta.url), 'utf8');
+  const controls = page.slice(page.indexOf('aria-label="Période"'));
+  assert.ok(controls.indexOf('className="water-step"') > 0 && controls.indexOf('className="water-step"') < controls.indexOf('}/>'),
+    'step chip sits inside the card-header controls, after the period buttons');
+  assert.ok(page.includes('{WATER_STEP_LABEL[waterStep(days,data)]}'));
+  // The leak legend follows the bucket the server returned (30 j = daily bars), like the « par heure / jour » item.
+  assert.ok(page.includes("{data.resolution==='day'?'Jours':'Heures'} avec épisode de fuite ou surdébit"));
+  assert.ok(!page.includes('/>Heures avec épisode'), 'no hard-coded hourly wording left');
+  const css = await readFile(new URL('../src/water.css', import.meta.url), 'utf8');
+  assert.match(css, /\.water-step \{ display: inline-flex;/);
+});

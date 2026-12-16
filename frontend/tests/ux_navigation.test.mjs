@@ -166,3 +166,47 @@ test('Vue d’ensemble shows electricity, solar, water and alerts in one entry s
   for (const text of ['Électricité · PM5110', 'Solaire · toit Forge', 'Eau · {water?.source.channel', 'Centre d’alertes']) assert.ok(app.includes(text), text);
   assert.ok(app.includes("onOpen({page:'electrical',tab:'live'})") && app.includes("onOpen({page:'water'})"));
 });
+
+test('minute detail is asked only on chart pages, for one day, when toggled, outside the preview', async () => {
+  const { MINUTE_PAGES, wantsMinutes } = await loadSource('navModel');
+  assert.deepEqual([...MINUTE_PAGES], ['overview', 'electrical', 'consumption', 'solar', 'costs']);
+  const day = '2026-12-16';
+  for (const page of PAGES) {
+    assert.equal(wantsMinutes(page, day, day, true, false), MINUTE_PAGES.includes(page), page);
+  }
+  assert.equal(wantsMinutes('overview', '2026-12-10', day, true, false), false, 'multi-day range: never resolution=minute');
+  assert.equal(wantsMinutes('overview', day, day, false, false), false, 'toggle off');
+  assert.equal(wantsMinutes('overview', day, day, true, true), false, 'offline preview');
+  assert.equal(wantsMinutes('overview', '', '', true, false), false, 'empty dates');
+});
+
+test('the first resolution button names the real step: hourly up to 2 days, daily beyond, server step first', async () => {
+  const { chartStep, rangeDays, HOURLY_MAX_DAYS } = await loadSource('navModel');
+  assert.equal(HOURLY_MAX_DAYS, 2);
+  assert.deepEqual([['2026-12-16', '2026-12-16'], ['2026-12-15', '2026-12-16'], ['2026-12-14', '2026-12-16'],
+    ['2026-12-10', '2026-12-16'], ['2026-12-17', '2026-12-16'], ['', '']].map(([a, b]) => rangeDays(a, b)), [1, 2, 3, 7, 0, 0]);
+  assert.equal(chartStep('2026-12-16', '2026-12-16'), 'hour');
+  assert.equal(chartStep('2026-12-15', '2026-12-16'), 'hour');
+  assert.equal(chartStep('2026-12-14', '2026-12-16'), 'day');
+  assert.equal(chartStep('2026-12-10', '2026-12-16'), 'day');
+  // Once the server answered, its bucket format decides (backend analytics.py: hourly iff span <= 2 days).
+  assert.equal(chartStep('2026-12-14', '2026-12-16', '2026-12-14T00:00:00+01:00'), 'hour');
+  assert.equal(chartStep('2026-12-15', '2026-12-16', '2026-12-15'), 'day');
+});
+
+test('the resolution toggle stays on chart pages, only « Par minute » is disabled on long ranges, no stray minute fetch', async () => {
+  const app = await read('App.tsx');
+  assert.ok(app.includes('const minutePage=!isPreview&&MINUTE_PAGES.includes(page);'));
+  assert.ok(app.includes('const minuteActive=wantsMinutes(page,start,end,minuteView,isPreview);'));
+  assert.ok(app.includes("const resolutionQuery=minuteActive?'&resolution=minute':'';"));
+  assert.ok(app.includes('usePv(start,end,minuteActive,'));
+  assert.ok(!app.includes('canShowMinutes&&minuteView'), 'every minute request goes through wantsMinutes');
+  const toggle = app.slice(app.indexOf('{minutePage&&<div className="segmented chart-resolution"'));
+  const [first, second] = toggle.split('</button>');
+  assert.ok(first.includes("{step==='day'?'Par jour':'Par heure'}") && !first.includes('disabled'), 'active step pill stays crisp');
+  assert.ok(second.includes('disabled={!canShowMinutes}') && second.includes('Par minute'));
+  assert.ok(second.includes("title={canShowMinutes?undefined:'Détail à la minute : sélectionnez une seule journée'}"));
+  assert.ok(app.includes('const step=chartStep(start,end,r?.series[0]?.timestamp);'));
+  const css = await read('styles.css');
+  assert.ok(css.includes('.chart-resolution button:disabled{cursor:not-allowed}'));
+});

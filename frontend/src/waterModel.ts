@@ -27,6 +27,12 @@ export type WaterSettings={enabled:boolean;host:string;port:number;topic:string;
   night_leak_min_minutes:number;burst_threshold_l_min:number;burst_min_minutes:number};
 
 export const WATER_PERIODS=[[1,'24 h'],[7,'7 j'],[30,'30 j']] as const;
+export const WATER_STEP_LABEL={hour:'Pas : 1 h',day:'Pas : 1 jour'} as const;
+/** Bucket of /api/water/history: the resolution the server returned for THIS period wins; until it answers, the
+ *  server's own rule (hourly up to 7 days, daily beyond), so the label never shows the previous period's step. */
+export function waterStep(days:number,history?:{days:number;resolution:'hour'|'day'}|null):'hour'|'day'{
+ return history&&history.days===days?history.resolution:days<=7?'hour':'day';
+}
 export const WATER_COLOR='#2f7fa3';
 export const LEAK_COLOR='#c4583c';
 

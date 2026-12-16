@@ -6,6 +6,28 @@ export type TabbedPage='electrical'|'optimization'|'ai'|'settings';
 export type TabDef={id:string;label:string};
 export type Target={page:Page;tab?:string};
 
+/** Pages whose charts read the dashboard's minute_series: the « Par minute » toggle lives only there. */
+export const MINUTE_PAGES:readonly Page[]=['overview','electrical','consumption','solar','costs'];
+/** Backend analytics.py keeps hourly buckets for ranges up to 2 days and switches to daily buckets beyond. */
+export const HOURLY_MAX_DAYS=2;
+
+/** Calendar days of an inclusive YYYY-MM-DD range (0 when incomplete or reversed). */
+export function rangeDays(start:string,end:string):number{
+ const a=Date.parse(start+'T00:00:00Z'),b=Date.parse(end+'T00:00:00Z');
+ return Number.isFinite(a)&&Number.isFinite(b)&&b>=a?Math.round((b-a)/86400000)+1:0;
+}
+
+/** Step of the hour/day electricity series: the step the server returned wins; until it answers, the same 2-day rule. */
+export function chartStep(start:string,end:string,firstTimestamp?:string|null):'hour'|'day'{
+ if(firstTimestamp)return firstTimestamp.includes('T')?'hour':'day';
+ return rangeDays(start,end)>HOURLY_MAX_DAYS?'day':'hour';
+}
+
+/** The minute series is requested only on a chart page, for a single day, when asked, outside the offline preview. */
+export function wantsMinutes(page:Page,start:string,end:string,minuteView:boolean,preview:boolean):boolean{
+ return !preview&&minuteView&&start!==''&&start===end&&MINUTE_PAGES.includes(page);
+}
+
 export const PAGE_LABEL:Record<Page,string>={
  overview:'Vue d’ensemble',electrical:'Supervision électrique',solar:'Production solaire',water:'Eau & fuites',
  consumption:'Consommation',costs:'Analyse des coûts',invoice:'Facture énergétique',

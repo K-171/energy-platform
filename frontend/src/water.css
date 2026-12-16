@@ -89,7 +89,10 @@
 .water-sentinel.tone-critical .water-sentinel-icon { background: var(--crit, #c4583c); color: #fff; border-color: var(--crit, #c4583c); }
 .water-sentinel.tone-critical h2 { color: var(--crit-ink); }
 .water-sentinel.tone-neutral .water-sentinel-icon { background: #f1f4ef; color: #7d8c77; border-color: #e3e9de; }
-.water-controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.water-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+/* Active chart step, sized like a segmented pill so the header row stays aligned. */
+.water-step { display: inline-flex; align-items: center; padding: 8px 10px; border: 1px solid #e8eddf; border-radius: 6px;
+  background: #fbfcf8; font-size: 9px; font-weight: 600; color: #6e7f69; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .water-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 16px; }
 .water-chart { position: relative; }
 .water-chart svg { width: 100%; display: block; overflow: visible; }

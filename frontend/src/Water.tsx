@@ -5,7 +5,7 @@ import {isPreview} from './offline';
 import {startPolling} from './polling';
 import {CardTitle,MethodNote,Metric,Notice,Pill,Stat} from './ui';
 import {chartBars,channelText,collectionNotice,durationText,LEAK_COLOR,parseKeys,sharePct,streamTone,volumeParts,
-  WATER_COLOR,WATER_PERIODS,watchdogTone} from './waterModel';
+  WATER_COLOR,WATER_PERIODS,WATER_STEP_LABEL,watchdogTone,waterStep} from './waterModel';
 import type {LeakEpisode,WaterHistory,WaterLive,WaterMetric,WaterSettings} from './waterModel';
 
 /** Live water state: in-memory collector snapshot, every 15 s while the overview or the water page is open. */
@@ -126,7 +126,8 @@ function HistoryCard({topic}:{topic?:string|null}){
  return <section className="card mt water-history" aria-label="Historique débit et MNF">
    <CardTitle eyebrow="VOLUMES, PICS ET DÉBIT MINIMAL NOCTURNE" title="Historique débit & débit minimal nocturne (MNF)" action={<div className="water-controls">
      <div className="segmented" role="group" aria-label="Grandeur affichée">{([['flow','Débit'],['volume','Volume']] as const).map(([value,label])=><button key={value} className={metric===value?'selected':''} aria-pressed={metric===value} onClick={()=>setMetric(value)}>{label}</button>)}</div>
-     <div className="segmented" role="group" aria-label="Période">{WATER_PERIODS.map(([value,label])=><button key={value} className={days===value?'selected':''} aria-pressed={days===value} onClick={()=>setDays(value)}>{label}</button>)}</div></div>}/>
+     <div className="segmented" role="group" aria-label="Période">{WATER_PERIODS.map(([value,label])=><button key={value} className={days===value?'selected':''} aria-pressed={days===value} onClick={()=>setDays(value)}>{label}</button>)}</div>
+     <span className="water-step" aria-live="polite" title="Pas d’agrégation du graphique, tel que renvoyé par le serveur">{WATER_STEP_LABEL[waterStep(days,data)]}</span></div>}/>
    {error&&<Notice warning>{error}</Notice>}
    {!data?<p className="muted">Chargement…</p>:<>
      {notice&&<Notice>{data.collection_started_utc?`Collecte démarrée le ${dateTime(data.collection_started_utc)} : l’historique se construit minute après minute, les périodes antérieures restent vides (jamais comptées comme nulles).`:`Collecte en attente du premier message ${topic?'du topic '+topic:'du topic configuré'} : aucune donnée enregistrée pour le moment.`}</Notice>}
@@ -139,7 +140,7 @@ function HistoryCard({topic}:{topic?:string|null}){
      </div>
      {data.series.length?<WaterChart history={data} metric={metric}/>:<div className="chart-empty">Aucun débit enregistré sur cette période.</div>}
      <div className="pv-legend water-legend"><span><i style={{background:WATER_COLOR}}/>{metric==='flow'?'Débit moyen':'Volume'} par {data.resolution==='day'?'jour':'heure'}</span>
-       <span><i style={{background:LEAK_COLOR}}/>Heures avec épisode de fuite ou surdébit</span>
+       <span><i style={{background:LEAK_COLOR}}/>{data.resolution==='day'?'Jours':'Heures'} avec épisode de fuite ou surdébit</span>
        {metric==='flow'&&data.mnf_l_min!=null&&<span><i className="water-key-mnf"/>MNF de la dernière nuit</span>}</div>
      <MethodNote summary="Méthode MNF">{data.mnf_basis}</MethodNote>
    </>}

@@ -10,7 +10,7 @@ import Settings,{BackupCard,TariffWarning} from './Settings';
 import {tariffLabels} from './tariffPresentation';
 import {co2Display,num,roundedShares} from './auditPresentation';
 import {CardTitle,Chip,MethodNote,Notice,PageTabs,Pill,Stat,TabContext,TabPanel} from './ui';
-import {NAV_GROUPS,PAGE_LABEL,PAGE_TABS,TARIFF_SETTINGS_TARGET,isTabbed,resolveTab} from './navModel';
+import {MINUTE_PAGES,NAV_GROUPS,PAGE_LABEL,PAGE_TABS,TARIFF_SETTINGS_TARGET,chartStep,isTabbed,resolveTab,wantsMinutes} from './navModel';
 import type {Page,TabbedPage,Target} from './navModel';
 import {bellBadge} from './alertsModel';
 import type {AlertsFeed} from './alertsModel';
@@ -89,15 +89,18 @@ export default function App(){
  const [minuteView,setMinuteView]=useState(false);
  const [pvOverlay,setPvOverlay]=useState(true);
  const canShowMinutes=!isPreview&&start!==''&&start===end;
+ // Minute detail only where a chart reads it, for one day: other pages and multi-day ranges never ask the server for it.
+ const minutePage=!isPreview&&MINUTE_PAGES.includes(page);
+ const minuteActive=wantsMinutes(page,start,end,minuteView,isPreview);
  const mode:Mode=isPreview?'demo':'live';
  const query=`?mode=${mode}&start_date=${start}&end_date=${end}`;
  const heatmapQuery=page==='consumption'&&!isPreview?'&heatmap=true':'';
- const resolutionQuery=canShowMinutes&&minuteView?'&resolution=minute':'';
+ const resolutionQuery=minuteActive?'&resolution=minute':'';
  const dashboardQuery=query+heatmapQuery+resolutionQuery+'&summary=false';
  const dashboardPath='/dashboard'+dashboardQuery;
  const data=result?.query===dashboardQuery?result.data:cachedDashboard(dashboardPath)??null;
  // PV is fetched separately: the billing dashboard payload stays byte-for-byte unchanged.
- const pv=usePv(start,end,canShowMinutes&&minuteView,page==='overview'||page==='solar');
+ const pv=usePv(start,end,minuteActive,page==='overview'||page==='solar');
  // Water and alerts have their own light endpoints: the dashboard payload is unchanged.
  const water=useWaterLive(page==='overview'||page==='water');
  const alertFeed=useAlerts(true);
@@ -165,6 +168,8 @@ export default function App(){
  const isReady=!!snapshot;
  const minuteSeries=data?.minute_series;
  const showingMinutes=Array.isArray(minuteSeries);
+ // Step of the hour/day series as returned by the server (daily beyond 2 days), for the first toggle button.
+ const step=chartStep(start,end,r?.series[0]?.timestamp);
  const today=window.__FORGE_PREVIEW__?.today??localDate();
  const todayInRange=start<=today&&today<=end;
  // Daily buckets (multi-day ranges): powers are 24 h means, night included; today is still incomplete.
@@ -184,10 +189,10 @@ export default function App(){
  <div className="main-shell"><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="Ouvrir la navigation" onClick={()=>setMobile(true)}><Menu size={21}/></button><span>Forge & Fonderie</span><ChevronRight size={14}/><strong>{PAGE_LABEL[page]}</strong></div><div className="topbar-right"><span className={'mode-pill '+(!isStale&&!error&&!liveError&&!isPreview?'live':'')} role="status"><span aria-hidden="true"/>{acquisitionStatus}</span><span className="top-separator"/><AlertBell feed={alertFeed.feed} open={alerts} onClick={()=>{if(!alerts)alertFeed.refresh();setAlerts(!alerts);}}/><span className="avatar" title="Projet Professeur Hafiane">FH</span></div></header>
  <main><div className="page-heading"><div><div className="page-kicker"><span/> ENSAM MEKNÈS · FORGE & FONDERIE</div><h1>{titles[page][0]}</h1><p>{titles[page][1]}</p></div><button className="button secondary refresh" onClick={reload} disabled={busy}><RefreshCw size={15} className={busy?'spinning':''}/><span>Actualiser</span></button></div>
  {isPreview&&<div className="demo-banner"><span className="demo-banner-icon"><Sparkles size={17}/></span><p><strong>Aperçu autonome · données figées.</strong> 4 périodes disponibles. Lancez Start-Platform.cmd pour les dates libres, les réglages et les mises à jour.</p><button onClick={()=>go(TARIFF_SETTINGS_TARGET)}>Voir les hypothèses <ArrowUpRight size={15}/></button></div>}
- {canShowMinutes&&minuteView&&data&&!showingMinutes&&<Notice warning>La vue à la minute nécessite la mise à jour du serveur Forge Énergie.</Notice>}
+ {minuteActive&&data&&!showingMinutes&&<Notice warning>La vue à la minute nécessite la mise à jour du serveur Forge Énergie.</Notice>}
  {(error||liveError)&&<div className="error-banner" role="alert"><AlertTriangle size={19}/><span>{error||liveError}</span><button onClick={()=>{reload();if(!isPreview)refreshLive();}}>Réessayer</button></div>}
  {page!=='settings'&&page!=='ai'&&page!=='water'&&<div className="filterbar"><div className="date-presets" aria-label="Période d’analyse">{datePresets.filter(([value])=>!isPreview||value!=='yesterday').map(([value,label])=><button key={value} className={preset===value?'selected':''} aria-pressed={preset===value} onClick={()=>dates(value)}>{label}</button>)}</div><div className="date-range"><CalendarDays size={15}/><input aria-label="Date de début" type="date" value={start} max={end} onChange={e=>{dateWasSelected.current=true;setStart(e.target.value);setPreset('custom');}}/><span>→</span><input aria-label="Date de fin" type="date" value={end} min={start} max={localDate()} onChange={e=>{dateWasSelected.current=true;setEnd(e.target.value);setPreset('custom');}}/></div>{page!=='solar'&&<button className="button export" onClick={()=>{if(isPreview&&r){const csv='\uFEFFdate;energie_repartie_kWh;cout_estime_MAD\n'+r.series.map(p=>[p.timestamp,p.energy_kwh,p.cost_mad].join(';')).join('\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='forge-apercu.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}else window.location.href='/api/export.csv'+query;}} disabled={!isReady}><Download size={15}/>Exporter CSV</button>}</div>}
- {canShowMinutes&&page!=='settings'&&page!=='water'&&<div className="segmented chart-resolution" role="group" aria-label="Résolution du graphique"><button className={!minuteView?'selected':''} aria-pressed={!minuteView} onClick={()=>setMinuteView(false)}>Par heure</button><button className={minuteView?'selected':''} aria-pressed={minuteView} onClick={()=>setMinuteView(true)}>Par minute</button></div>}
+ {minutePage&&<div className="segmented chart-resolution" role="group" aria-label="Résolution du graphique"><button className={!minuteActive?'selected':''} aria-pressed={!minuteActive} onClick={()=>setMinuteView(false)}>{step==='day'?'Par jour':'Par heure'}</button><button className={minuteActive?'selected':''} aria-pressed={minuteActive} disabled={!canShowMinutes} title={canShowMinutes?undefined:'Détail à la minute : sélectionnez une seule journée'} onClick={()=>setMinuteView(true)}>Par minute</button></div>}
  {!data?<div className="loading-state"><span className="loader"/><h2>{error?'Connexion au service interrompue':'Chargement des mesures'}</h2><p>{error?'Vérifiez que Forge Énergie est accessible.':'Lecture des index et calcul des indicateurs…'}</p></div>:!snapshot&&page!=='settings'&&page!=='water'?<div className="empty-state"><span className="empty-icon"><WifiOff size={35}/></span><h2>Aucune mesure reçue</h2><p>Les mesures du PM5110 s’afficheront dès leur réception.</p><button className="text-button" onClick={()=>go(TARIFF_SETTINGS_TARGET)}>Consulter les paramètres</button></div>:<>
  {page==='overview'&&r&&<><section className="stats-grid">
    <Stat label="Puissance actuelle" value={measurement('active_power_total_kw')} unit="kW" icon={Zap}
