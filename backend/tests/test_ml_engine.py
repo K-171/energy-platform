@@ -3,6 +3,7 @@ PV health, deterministic NILM-lite, grounded brief, read-only guarantees and off
 import hashlib
 import json
 import math
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -430,7 +431,7 @@ def test_few_active_blocks_merge_into_fewer_regimes(adb):
     ml_engine.recompute(now=now, fetch=offline)
     result = ml_engine.regimes_payload()
     assert result['n_active'] == 8 and result['k_active'] == 2 and result['n_clusters'] == 3
-    assert '8 bloc(s) actif(s)' in result['merged_note']
+    assert result['merged_note'] == '8 blocs actifs : 2 régimes actifs au lieu de 3.'
 
 
 def test_regime_labels_persist_and_need_admin(adb):
@@ -539,6 +540,21 @@ def test_brief_is_grounded_and_llm_cannot_change_numbers(adb, monkeypatch):
     assert brief['kpis']['energy_basis'] == 'différence d’index importés'
     assert brief['kpis']['dominant_reactive'] == 'capacitive'
     assert any('condensateurs' in a['title'] for a in brief['actions'])
+    # Natural French and the structured payload, without dropping the legacy `summary` string.
+    assert '(s)' not in brief['summary'] and all('(s)' not in a['detail'] for a in brief['actions'])
+    assert re.search(r'\b1 anomalie détectée, dont 1 charge fantôme\.|\b\d+ anomalies détectées, dont', brief['summary'])
+    assert [h['key'] for h in brief['highlights']] == ['consumption', 'pv', 'quality', 'watch']
+    assert all(h['tone'] in ('ok', 'warn', 'neutral') and h['label'] and h['value'] and h['detail'] for h in brief['highlights'])
+    tiles = {h['key']: h for h in brief['highlights']}
+    assert tiles['consumption']['tone'] == 'neutral' and tiles['consumption']['value'].endswith(' kWh')
+    assert tiles['quality']['tone'] == 'warn' and tiles['quality']['detail'].startswith('capacitif')
+    assert tiles['watch']['tone'] == 'warn' and tiles['watch']['value'].endswith(('anomalie', 'anomalies'))
+    points = brief['summary_points']
+    assert 2 <= len(points) <= 3 and [p['label'] for p in points][:2] == ['Bilan', 'Priorité']
+    assert points[-1] == {'label': 'Vigilance', 'tone': 'warn', 'text': points[-1]['text']} and 'Q < 0' in points[-1]['text']
+    cautions = [a for a in brief['actions'] if a['tone'] == 'caution']
+    assert [a['title'] for a in cautions] == ['Ne pas installer de condensateurs : vérifier le câblage TC/TP']
+    assert all(a['tone'] in ('routine', 'caution') for a in brief['actions'])
 
     class Reply:
         def __init__(self, text): self.text = text
@@ -552,6 +568,60 @@ def test_brief_is_grounded_and_llm_cannot_change_numbers(adb, monkeypatch):
     assert ml_engine.llm_rephrase('Coût 120 MAD.', [], settings) == {'used': True, 'narrative': 'Le coût observé reste de 120 MAD.'}
     monkeypatch.setattr(ml_engine, 'urlopen', offline)
     assert 'synthèse déterministe' in ml_engine.llm_rephrase('Coût 120 MAD.', [], settings)['error']
+
+
+def test_french_plurals_and_brief_highlights_are_deterministic():
+    pl = ml_engine._pl
+    assert pl(0, 'anomalie détectée', 'anomalies détectées', zero='aucune anomalie détectée') == 'aucune anomalie détectée'
+    assert pl(0, 'charge fantôme', 'charges fantômes', zero='aucune charge fantôme') == 'aucune charge fantôme'
+    assert pl(0, 'jour mesuré', 'jours mesurés') == '0 jour mesuré'          # French: zero takes the singular.
+    assert pl(1, 'anomalie détectée', 'anomalies détectées') == '1 anomalie détectée'
+    assert pl(1, 'jour mesuré', 'jours mesurés') == '1 jour mesuré'
+    assert pl(2, 'anomalie détectée', 'anomalies détectées') == '2 anomalies détectées'
+    assert pl(7, 'jour mesuré', 'jours mesurés') == '7 jours mesurés'
+    assert pl(None, 'bloc', 'blocs') == '0 bloc'
+    assert ml_engine.grouped(16492.4) == '16 492' and ml_engine.grouped(103.44, 1) == '103,4'
+    assert ml_engine.grouped(None) == '—'
+
+    consumption = {'energy_kwh': 122.0, 'energy_cost_mad': 125.4}
+    pv_numbers = {'pv_measured_kwh': 103.4, 'pv_co2_avoided_kg': 70.3}
+    health_short = {'status': 'insufficient_history', 'label': 'Historique insuffisant', 'measured_days': 7}
+    capacitive = {'cos_phi_onee': 0.983, 'dominant_reactive': 'capacitive', 'pf_threshold': 0.8, 'optimal_kva': 5}
+    two = {'available': True, 'events': 2, 'phantom_events': 0}
+    tiles = ml_engine.brief_highlights(consumption, pv_numbers, capacitive, two, health_short, True)
+    assert tiles == [
+        {'key': 'consumption', 'label': 'Consommation (30 j)', 'tone': 'neutral', 'value': '122 kWh',
+         'detail': '≈ 125 MAD TTC · tarif fictif'},
+        {'key': 'pv', 'label': 'Production PV', 'value': '103,4 kWh', 'tone': 'ok', 'detail': '70 kg CO₂ évités'},
+        {'key': 'quality', 'label': 'Qualité & contrat', 'value': 'cos φ 0,983', 'detail': 'capacitif · opt. 5 kVA',
+         'tone': 'warn'},
+        {'key': 'watch', 'label': 'Veille & santé PV', 'value': '2 anomalies', 'tone': 'warn',
+         'detail': 'Aucune charge fantôme · PV 7/14 j'}]
+
+    # Healthy site: inductive above threshold, no anomaly, normal PV health -> all green, PV ratio shown.
+    inductive = {'cos_phi_onee': 0.93, 'dominant_reactive': 'inductive', 'pf_threshold': 0.8, 'optimal_kva': 140}
+    healthy = {'status': 'normal', 'label': 'Normal', 'measured_days': 20, 'trend': {'current_ratio_pct': 97.3}}
+    none = {'available': True, 'events': 0, 'phantom_events': 0}
+    tiles = {t['key']: t for t in ml_engine.brief_highlights(consumption, pv_numbers, inductive, none, healthy, False)}
+    assert tiles['consumption']['detail'] == '≈ 125 MAD TTC'
+    assert (tiles['quality']['tone'], tiles['quality']['detail']) == ('ok', 'inductif · opt. 140 kVA')
+    assert tiles['watch'] == {'key': 'watch', 'label': 'Veille & santé PV', 'value': 'Aucune anomalie',
+                              'detail': 'Santé PV 97 %', 'tone': 'ok'}
+    # Below the ONEE threshold is a warning even when inductive; zero PV is neutral, never "ok".
+    low = {**inductive, 'cos_phi_onee': 0.72}
+    tiles = {t['key']: t for t in ml_engine.brief_highlights(consumption, {'pv_measured_kwh': 0.0}, low, none, healthy, False)}
+    assert tiles['quality']['tone'] == 'warn' and tiles['pv'] == {
+        'key': 'pv', 'label': 'Production PV', 'value': '0 kWh', 'detail': 'Aucune production mesurée', 'tone': 'neutral'}
+
+    actions = [{'title': 'Couper les veilles anormales (nuit / repos)', 'impact_mad_year': 8466.0}]
+    points = ml_engine.brief_points(consumption, False, actions, inductive, none, healthy)
+    assert points == [
+        {'label': 'Bilan', 'tone': 'neutral', 'text': '122 kWh consommés sur 30 jours, soit ≈ 125 MAD TTC hors prime fixe.'},
+        {'label': 'Priorité', 'tone': 'ok', 'text': 'Couper les veilles anormales (nuit / repos) : ≈ 8 466 MAD/an.'},
+        {'label': 'Veille', 'tone': 'ok',
+         'text': 'Aucune anomalie détectée sur 30 jours ; santé PV normale (97 % de la moyenne campus).'}]
+    assert ml_engine.brief_points({}, True, [], capacitive, two, health_short)[-1]['label'] == 'Vigilance'
+    assert len(ml_engine.brief_points({}, True, [], inductive, none, healthy)) == 2
 
 
 def test_api_reads_are_fast_precomputed_and_admin_guarded(adb):

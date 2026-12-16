@@ -6,7 +6,7 @@ import {CardTitle,MethodNote,Metric,Notice,PageTabs,Pill,TabPanel,usePageTab} fr
 import {PAGE_TABS} from './navModel';
 import {isPreview} from './offline';
 import {startPolling} from './polling';
-import {EVENT_LIST_CAP,capEvents,categoryLabel,componentLabel,filterEvents,historyProgress,hourLabel,hpBands,modelBadge,niceMax,pathOf,pvStatusTone,scaleLinear,severityTone,slotWindow,stackSegments,workerState} from './aiModel';
+import {EVENT_LIST_CAP,actionTone,briefHighlights,briefPoints,capEvents,categoryLabel,componentLabel,filterEvents,historyProgress,hourLabel,hpBands,modelBadge,niceMax,pathOf,pvStatusTone,scaleLinear,severityTone,slotWindow,stackSegments,workerState} from './aiModel';
 import type {AiStatus,Anomalies,AnomalyEvent,Brief,Category,Forecast,Metrics,Pending,PvHealth,Regimes} from './aiModel';
 
 type Loaded<T>={data:T|null;error:string;loading:boolean};
@@ -92,18 +92,30 @@ function BriefCard({version,status,statusError,canEdit,onRecomputed}:{version:nu
    {(error||statusError)&&<div className="error-banner" role="alert"><AlertTriangle size={17}/>{error||statusError}</div>}
    <div className="card-head ai-brief-head"><div><p className="eyebrow">SYNTHÈSE IA D’AUDIT · 30 DERNIERS JOURS</p><h2 id="ai-brief-title">Synthèse IA d’audit</h2></div>
      {brief&&<Pill tone="neutral" title="Aucun service externe : chaque chiffre provient des mesures et des modèles ci-dessous.">{brief.engine}</Pill>}</div>
-   {!brief?<Waiting state={state} title="Synthèse"/>:<>
-     <p className="ai-summary">{brief.summary}</p>
+   {!brief?<Waiting state={state} title="Synthèse"/>:<BriefBody brief={brief}/>}
+ </section>;
+}
+
+/** Tiles + takeaways when the brief carries them; an older cached brief falls back to its `summary` paragraph. */
+function BriefBody({brief}:{brief:Brief}){
+ const highlights=briefHighlights(brief),points=briefPoints(brief);
+ return <>
+     {highlights.length>0&&<div className="ai-highlights" role="list" aria-label="Indicateurs clés sur 30 jours">
+       {highlights.map(h=><div key={h.key} role="listitem" className={'ai-highlight '+h.tone}>
+         <small>{h.label}</small><strong title={h.value}>{h.value}</strong>{h.detail&&<span>{h.detail}</span>}</div>)}</div>}
+     {points?<ul className="ai-points">{points.map(p=><li key={p.label} className={p.tone}><strong>{p.label}</strong><span>{p.text}</span></li>)}</ul>
+       :<p className="ai-summary">{brief.summary}</p>}
      {brief.llm.used&&brief.llm.narrative&&<blockquote className="ai-narrative"><Sparkles size={14}/>{brief.llm.narrative}<small>Reformulation par le service LLM configuré ; les chiffres ci-dessus font foi.</small></blockquote>}
      {brief.llm.enabled&&!brief.llm.used&&brief.llm.error&&<p className="ai-footnote">{brief.llm.error}</p>}
-     {brief.actions.length>0?<ol className="ai-actions">{brief.actions.map(a=><li key={a.priority}><span className="ai-rank">{a.priority}</span>
-       <div><strong>{a.title}</strong><p>{a.detail}</p><small>{a.source}</small></div>
+     <p className="eyebrow ai-actions-eyebrow" id="ai-actions-title">ACTIONS PRIORITAIRES</p>
+     {brief.actions.length>0?<ol className="ai-actions" aria-labelledby="ai-actions-title">{brief.actions.map(a=>{const caution=actionTone(a)==='caution';
+       return <li key={a.priority} className={caution?'caution':undefined}><span className="ai-rank">{a.priority}</span>
+       <div><strong>{a.title}</strong>{caution&&<span className="ai-caution-badge"><AlertTriangle size={11}/>À vérifier avant d’agir</span>}<p>{a.detail}</p><small>{a.source}</small></div>
        {a.impact_mad_year!=null&&a.impact_mad_year>0?<span className="ai-impact">≈ {format(a.impact_mad_year,0)}<small>MAD/an</small></span>
          :a.impact_mad_batch!=null?<span className="ai-impact soft">{format(a.impact_mad_batch,2)}<small>MAD / 5 kWh</small></span>:null}
-     </li>)}</ol>:<Notice>Aucune action prioritaire : aucune anomalie ni économie chiffrable détectée sur 30 jours.</Notice>}
+     </li>;})}</ol>:<Notice>Aucune action prioritaire : aucune anomalie ni économie chiffrable détectée sur 30 jours.</Notice>}
      <p className="ai-footnote"><ShieldCheck size={12}/> Sources : {brief.sources.join(' · ')}. Généré le {dateTime(brief.generated_at)}.</p>
-   </>}
- </section>;
+   </>;
 }
 
 /* ===================================================================== */

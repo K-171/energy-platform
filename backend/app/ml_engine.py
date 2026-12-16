@@ -912,7 +912,9 @@ def anomalies(con, now, tou):
                                      f'seuil {fr(threshold, 2)} kW) : {fr(wasted, 2)} kWh au-delà de la veille, '
                                      f'{fr(float(cost), 2)} MAD au tarif TOU réel.'})
     else:
-        summary['phantom'] = {'reason': f'{len(quiet)} heure(s) de nuit / repos mesurées : 24 au minimum.'}
+        quiet_hours = _pl(len(quiet), 'heure de nuit / repos mesurée', 'heures de nuit / repos mesurées',
+                          zero='Aucune heure de nuit / repos mesurée')
+        summary['phantom'] = {'reason': f'{quiet_hours} : 24 au minimum.'}
 
     # Baselines on ACTIVE hours only (P > 0,3 kW): the workshop is idle (0 kW) most hours, and a zero-inflated
     # slot median would turn every normal lab session into an "anomaly".
@@ -1286,7 +1288,8 @@ def regimes(con, now, tou):
             'k_active': k, 'n_clusters': len(out), 'silhouette': r3(sil, 3), 'silhouette_sample': sil_n,
             'silhouette_note': 'Silhouette (−1 à 1) sur les blocs actifs standardisés ; la veille est attribuée par règle.'
                                if sil is not None else 'Silhouette non définie : moins de deux régimes actifs.',
-            'merged_note': None if k == 3 else f'{len(active)} bloc(s) actif(s) : {k} régime(s) actif(s) au lieu de 3.',
+            'merged_note': None if k == 3 else (f'{_cap(_pl(len(active), "bloc actif", "blocs actifs", zero="aucun bloc actif"))} : '
+                                                f'{_pl(k, "régime actif", "régimes actifs", zero="aucun régime actif")} au lieu de 3.'),
             'regimes': out, 'totals': {'hours': r3(total_hours, 2), 'energy_kwh': r3(total_kwh, 3), 'cost_mad': money(total_cost)},
             'conservation': {'hours_error': r3(sum(e['blocks'] for e in out) / 6 - total_hours, 9),
                              'energy_error_kwh': r3(sum(sum(b['p'] / 6 for b in groups[e['id']]) for e in out) - total_kwh, 9)},
@@ -1361,6 +1364,129 @@ def number(value, digits=0):
     return '—' if value is None else fr(float(value), digits)
 
 
+def grouped(value, digits=0):
+    """French figure with thousands grouped by a narrow no-break space (16492.4 -> '16 492')."""
+    if value is None:
+        return '—'
+    return f'{float(value):,.{digits}f}'.replace(',', ' ').replace('.', ',')
+
+
+def _pl(n, singular, plural, zero=None):
+    """Natural French count: 0 -> `zero` when given ('aucune anomalie'), 0 and 1 -> singular, 2+ -> plural."""
+    n = int(n or 0)
+    if n == 0 and zero is not None:
+        return zero
+    return f'{grouped(n)} {singular if abs(n) < 2 else plural}'
+
+
+def _cap(text):
+    return text[:1].upper() + text[1:]
+
+
+def pv_health_short(health):
+    """Compact PV-health fragment for a highlight tile ('santé PV 97 %', 'PV 7/14 j')."""
+    status = (health or {}).get('status')
+    if status == 'insufficient_history':
+        return f'PV {health.get("measured_days") or 0}/{SOILING_MIN_DAYS} j'
+    if status == 'inverter_fault':
+        return 'défaut onduleur'
+    if status == 'soiling_probable':
+        return 'encrassement PV probable'
+    if status == 'normal':
+        ratio = (health.get('trend') or {}).get('current_ratio_pct')
+        return f'santé PV {grouped(ratio)} %' if ratio is not None else 'santé PV normale'
+    return 'PV non mesuré'
+
+
+def pv_health_sentence(health):
+    status = (health or {}).get('status')
+    if status == 'insufficient_history':
+        days = _pl(health.get('measured_days'), 'jour mesuré', 'jours mesurés', zero='aucun jour mesuré')
+        return f'historique PV en cours de constitution ({days} sur {SOILING_MIN_DAYS})'
+    if status in ('inverter_fault', 'soiling_probable'):
+        return f'santé PV : {health.get("label", "").lower()}'
+    if status == 'normal':
+        ratio = (health.get('trend') or {}).get('current_ratio_pct')
+        return f'santé PV normale ({grouped(ratio)} % de la moyenne campus)' if ratio is not None else 'santé PV normale'
+    return 'flux PV non mesuré'
+
+
+def brief_highlights(consumption, pv_numbers, wave1, anomaly_summary, health, synthetic):
+    """Four compact tiles for the 30-day window; every figure is one already present in `kpis`."""
+    energy, cost = consumption.get('energy_kwh'), consumption.get('energy_cost_mad')
+    use = {'key': 'consumption', 'label': 'Consommation (30 j)', 'tone': 'neutral',
+           'value': f'{grouped(energy)} kWh' if energy is not None else '—',
+           'detail': (f'≈ {grouped(cost)} MAD TTC' if cost is not None else 'Coût indisponible')
+                     + (' · tarif fictif' if synthetic else '')}
+    pv_kwh, co2 = pv_numbers.get('pv_measured_kwh'), pv_numbers.get('pv_co2_avoided_kg')
+    if pv_kwh is None:
+        pv = {'value': '—', 'detail': 'Flux PV non mesuré', 'tone': 'neutral'}
+    elif pv_kwh <= 0:
+        pv = {'value': '0 kWh', 'detail': 'Aucune production mesurée', 'tone': 'neutral'}
+    else:
+        pv = {'value': f'{grouped(pv_kwh, 1)} kWh', 'tone': 'ok',
+              'detail': f'{grouped(co2)} kg CO₂ évités' if co2 is not None else 'Production mesurée (MQTT)'}
+    cos, threshold, optimal = wave1.get('cos_phi_onee'), wave1.get('pf_threshold'), wave1.get('optimal_kva')
+    capacitive = wave1.get('dominant_reactive') == 'capacitive'
+    if cos is None:
+        quality = {'value': '—', 'tone': 'neutral',
+                   'detail': f'Puissance optimale {grouped(optimal)} kVA' if optimal else 'Qualité réseau indisponible'}
+    else:
+        below = threshold is not None and float(cos) < float(threshold)
+        bits = ['capacitif' if capacitive else 'inductif'] + ([f'opt. {grouped(optimal)} kVA'] if optimal else [])
+        quality = {'value': f'cos φ {number(cos, 3)}', 'detail': ' · '.join(bits),
+                   'tone': 'warn' if capacitive or below else 'ok'}
+    status = (health or {}).get('status')
+    pv_alert = status in ('inverter_fault', 'soiling_probable')
+    if not (anomaly_summary and anomaly_summary.get('available')):
+        watch = {'value': 'Non évaluée', 'detail': _cap(pv_health_short(health)), 'tone': 'warn' if pv_alert else 'neutral'}
+    elif anomaly_summary.get('events'):
+        phantom = _pl(anomaly_summary.get('phantom_events'), 'charge fantôme', 'charges fantômes', zero='aucune charge fantôme')
+        watch = {'value': _pl(anomaly_summary['events'], 'anomalie', 'anomalies'), 'tone': 'warn',
+                 'detail': f'{_cap(phantom)} · {pv_health_short(health)}'}
+    else:
+        watch = {'value': 'Aucune anomalie', 'detail': _cap(pv_health_short(health)), 'tone': 'warn' if pv_alert else 'ok'}
+    return [use, {'key': 'pv', 'label': 'Production PV', **pv}, {'key': 'quality', 'label': 'Qualité & contrat', **quality},
+            {'key': 'watch', 'label': 'Veille & santé PV', **watch}]
+
+
+def brief_points(consumption, synthetic, actions, wave1, anomaly_summary, health):
+    """Two or three short takeaways (label + sentence) so the UI never renders a wall of text."""
+    points = []
+    energy, cost = consumption.get('energy_kwh'), consumption.get('energy_cost_mad')
+    if energy is not None:
+        points.append({'label': 'Bilan', 'tone': 'neutral',
+                       'text': f'{grouped(energy)} kWh consommés sur 30 jours'
+                               + (f', soit ≈ {grouped(cost)} MAD TTC hors prime fixe' if cost is not None else '')
+                               + (' (tarif fictif).' if synthetic else '.')})
+    if actions:
+        top = actions[0]
+        impact = f' : ≈ {grouped(top["impact_mad_year"])} MAD/an.' if top.get('impact_mad_year') else '.'
+        points.append({'label': 'Priorité', 'tone': 'ok', 'text': top['title'] + impact})
+    else:
+        points.append({'label': 'Priorité', 'tone': 'ok', 'text': 'Aucune action chiffrable sur 30 jours.'})
+    cos, threshold = wave1.get('cos_phi_onee'), wave1.get('pf_threshold')
+    events = (anomaly_summary or {}).get('events') if (anomaly_summary or {}).get('available') else None
+    status = (health or {}).get('status')
+    if wave1.get('dominant_reactive') == 'capacitive':
+        warning = ('Réactif à dominante capacitive (Q < 0) : ne pas installer de condensateurs avant d’avoir vérifié '
+                   'le câblage TC/TP.')
+    elif cos is not None and threshold is not None and float(cos) < float(threshold):
+        warning = f'cos φ ONEE {number(cos, 3)} sous le seuil de {number(threshold, 2)} : compensation à étudier.'
+    elif events:
+        warning = f'{_pl(events, "anomalie détectée", "anomalies détectées")} sur 30 jours : voir l’onglet Anomalies.'
+    elif status in ('inverter_fault', 'soiling_probable'):
+        warning = f'{_cap(pv_health_sentence(health))} : voir l’onglet Santé PV.'
+    else:
+        warning = None
+    if warning:
+        points.append({'label': 'Vigilance', 'tone': 'warn', 'text': warning})
+    else:
+        watched = 'Aucune anomalie détectée sur 30 jours' if events == 0 else 'Détection d’anomalies en attente d’historique'
+        points.append({'label': 'Veille', 'tone': 'ok', 'text': f'{watched} ; {pv_health_sentence(health)}.'})
+    return points
+
+
 def brief(con, now, tou, forecast_payload, anomaly_summary, health, settings):
     consumption = consumption_30d(con, now, tou)
     pv_numbers = pv_30d(con, now, tou)
@@ -1377,7 +1503,7 @@ def brief(con, now, tou, forecast_payload, anomaly_summary, health, settings):
     actions = []
     if kpis['phantom_annual_mad']:
         actions.append({'title': 'Couper les veilles anormales (nuit / repos)', 'impact_mad_year': kpis['phantom_annual_mad'],
-                        'detail': f'{kpis["phantom_events"]} épisode(s) de charge fantôme sur 30 jours : ≈ '
+                        'detail': f'{_pl(kpis["phantom_events"], "épisode", "épisodes")} de charge fantôme sur 30 jours : ≈ '
                                   f'{number(kpis["phantom_annual_mad"])} MAD/an au rythme observé. Vérifier compresseur, '
                                   'éclairage et équipements laissés sous tension.', 'source': 'Détection d’anomalies (Wave 2)'})
     if wave1.get('ps_savings_mad') and float(wave1['ps_savings_mad']) > 0.5:
@@ -1394,7 +1520,7 @@ def brief(con, now, tou, forecast_payload, anomaly_summary, health, settings):
                                   f'MAD économisés par lot de 5 kWh sorti des heures de pointe ; PV prévu {number(slot["pv_kw"], 2)} kW.',
                         'source': 'Prévision 48 h (Wave 2)'})
     if wave1.get('dominant_reactive') == 'capacitive':
-        actions.append({'title': 'Ne pas installer de condensateurs : vérifier le câblage TC/TP', 'impact_mad_year': None,
+        actions.append({'title': 'Ne pas installer de condensateurs : vérifier le câblage TC/TP', 'impact_mad_year': None, 'tone': 'caution',
                         'detail': f'Réactif à dominante capacitive (Q < 0) ; cos φ ONEE {number(wave1.get("cos_phi_onee"), 3)}. '
                                   'Une batterie de condensateurs aggraverait le déphasage.', 'source': 'Qualité réseau (Wave 1)'})
     elif wave1.get('qc_kvar') and float(wave1.get('pf_annual_exposure_mad') or 0) > 0:
@@ -1407,7 +1533,7 @@ def brief(con, now, tou, forecast_payload, anomaly_summary, health, settings):
                         'detail': f'Perte ≈ {number(s["lost_kwh_month"], 1)} kWh/mois ; retour du nettoyage '
                                   f'{number(s["payback_months"], 1)} mois.', 'source': 'Santé PV (Wave 2)'})
     elif status == 'inverter_fault':
-        actions.append({'title': 'Inspecter l’onduleur Forge et ses strings', 'impact_mad_year': None,
+        actions.append({'title': 'Inspecter l’onduleur Forge et ses strings', 'impact_mad_year': None, 'tone': 'caution',
                         'detail': health['message'], 'source': 'Santé PV (Wave 2)'})
     elif status == 'insufficient_history':
         actions.append({'title': 'Poursuivre la collecte MQTT PV', 'impact_mad_year': None,
@@ -1417,6 +1543,7 @@ def brief(con, now, tou, forecast_payload, anomaly_summary, health, settings):
     actions = actions[:4]
     for priority, action in enumerate(actions, 1):
         action['priority'] = priority
+        action.setdefault('tone', 'routine')      # 'caution' = verify before acting (e.g. capacitive Q < 0).
     parts = [f'Sur 30 jours, l’atelier a consommé {number(consumption["energy_kwh"])} kWh '
              f'(≈ {number(consumption["energy_cost_mad"])} MAD d’énergie TTC hors prime fixe'
              + (', tarif fictif' if tou.synthetic() else '') + ').']
@@ -1424,20 +1551,28 @@ def brief(con, now, tou, forecast_payload, anomaly_summary, health, settings):
         parts.append(f'Le PV Forge a produit {number(pv_numbers["pv_measured_kwh"], 1)} kWh mesurés'
                      + (f', soit {number(pv_numbers["pv_co2_avoided_kg"])} kg de CO₂ évités.' if pv_numbers.get('pv_co2_avoided_kg') is not None else '.'))
     if wave1.get('cos_phi_onee') is not None:
-        parts.append(f'cos φ ONEE {number(wave1["cos_phi_onee"], 3)} (réactif '
+        parts.append(f'Le cos φ ONEE est de {number(wave1["cos_phi_onee"], 3)} (réactif '
                      f'{"capacitif" if wave1.get("dominant_reactive") == "capacitive" else "inductif"})'
-                     + (f', puissance souscrite optimale {number(wave1.get("optimal_kva"))} kVA.' if wave1.get('optimal_kva') else '.'))
+                     + (f', pour une puissance souscrite optimale de {number(wave1.get("optimal_kva"))} kVA.'
+                        if wave1.get('optimal_kva') else '.'))
     if anomaly_summary and anomaly_summary.get('available'):
-        if anomaly_summary.get('events'):
-            parts.append(f'{anomaly_summary["events"]} anomalie(s) détectée(s), dont {anomaly_summary["phantom_events"]} '
-                         f'charge(s) fantôme(s).')
+        events, phantom = anomaly_summary.get('events') or 0, anomaly_summary.get('phantom_events') or 0
+        if events:
+            found = _cap(_pl(events, 'anomalie détectée', 'anomalies détectées'))
+            parts.append(f'{found}, dont {_pl(phantom, "charge fantôme", "charges fantômes")}.' if phantom
+                         else f'{found} (aucune charge fantôme).')
         else:
             parts.append('Aucune anomalie détectée sur la période (charges fantômes, pointes, dérives réactives).')
     if health:
-        parts.append(f'Santé PV : {health.get("label", "—").lower()} ({health.get("measured_days", 0)} jour(s) mesuré(s)).')
+        days = _pl(health.get('measured_days'), 'jour mesuré', 'jours mesurés', zero='aucun jour mesuré')
+        parts.append(f'Santé PV normale ({days}).' if health.get('status') == 'normal'
+                     else f'Santé PV : {health.get("label", "—").lower()} ({days}).')
     summary = ' '.join(parts)
+    synthetic = tou.synthetic()
     result = {'available': True, 'generated_at': now.isoformat(), 'engine': 'Gabarit déterministe hors ligne',
               'summary': summary, 'actions': actions, 'kpis': kpis,
+              'highlights': brief_highlights(consumption, pv_numbers, wave1, anomaly_summary, health, synthetic),
+              'summary_points': brief_points(consumption, synthetic, actions, wave1, anomaly_summary, health),
               'sources': ['PM5110 (index et puissances minute)', 'PV mqtt_live', 'Tarifs ONEE versionnés',
                           'Analyses Wave 1 (cos φ, puissance souscrite)', 'Modèles Wave 2'],
               'llm': {'enabled': bool(settings['ai_llm_enabled'] and settings['ai_llm_url']), 'used': False}}

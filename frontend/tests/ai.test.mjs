@@ -119,3 +119,47 @@ test('the page reads precomputed results only and keeps admin actions behind the
   assert.ok(source.includes('startPolling(refreshStatus,60000,lastPoll)'));
   assert.ok(source.includes('Recalculer les modèles') && source.includes('Synthèse IA d’audit'));
 });
+
+test('brief highlights keep valid tiles only and coerce unknown tones to neutral', async () => {
+  const { briefHighlights, briefTone } = await loadSource('aiModel');
+  assert.deepEqual(briefHighlights({}), []);                      // brief cached before the redesign
+  assert.deepEqual(briefHighlights({ highlights: null }), []);
+  const tiles = briefHighlights({ highlights: [
+    { key: 'consumption', label: 'Consommation (30 j)', value: '122 kWh', detail: '≈ 125 MAD TTC · tarif fictif', tone: 'neutral' },
+    { key: 'quality', label: 'Qualité & contrat', value: 'cos φ 0,983', detail: 'capacitif · opt. 5 kVA', tone: 'warn' },
+    { key: 'pv', label: 'Production PV', value: '103,4 kWh', tone: 'danger' },
+    { key: 'broken', label: '', value: '—', detail: 'x', tone: 'ok' },
+  ] });
+  assert.deepEqual(tiles.map(t => [t.key, t.tone, t.detail]), [
+    ['consumption', 'neutral', '≈ 125 MAD TTC · tarif fictif'], ['quality', 'warn', 'capacitif · opt. 5 kVA'], ['pv', 'neutral', '']]);
+  assert.deepEqual(['ok', 'warn', 'neutral', 'critical', undefined, 3].map(briefTone), ['ok', 'warn', 'neutral', 'neutral', 'neutral', 'neutral']);
+});
+
+test('brief takeaways fall back to the summary paragraph for older cached briefs', async () => {
+  const { briefPoints } = await loadSource('aiModel');
+  assert.equal(briefPoints({}), null);
+  assert.equal(briefPoints({ summary_points: [] }), null);
+  assert.equal(briefPoints({ summary_points: [{ label: 'Bilan', text: '' }] }), null);
+  assert.deepEqual(briefPoints({ summary_points: [
+    { label: 'Bilan', text: '122 kWh consommés sur 30 jours.', tone: 'neutral' },
+    { label: 'Vigilance', text: 'Réactif à dominante capacitive (Q < 0).', tone: 'warn' },
+  ] }).map(p => [p.label, p.tone]), [['Bilan', 'neutral'], ['Vigilance', 'warn']]);
+  const source = await page();
+  assert.ok(source.includes(':<p className="ai-summary">{brief.summary}</p>'), 'summary stays the fallback');
+});
+
+test('caution actions are flagged by the server tone, or by title for briefs cached before it', async () => {
+  const { actionTone } = await loadSource('aiModel');
+  assert.equal(actionTone({ title: 'Ne pas installer de condensateurs : vérifier le câblage TC/TP', tone: 'caution' }), 'caution');
+  assert.equal(actionTone({ title: 'Ne pas installer de condensateurs : vérifier le câblage TC/TP' }), 'caution');
+  assert.equal(actionTone({ title: 'Inspecter l’onduleur Forge et ses strings' }), 'caution');
+  assert.equal(actionTone({ title: 'Couper les veilles anormales (nuit / repos)' }), 'routine');
+  assert.equal(actionTone({ title: 'Compenser 12 kvar (condensateurs)', tone: 'routine' }), 'routine');   // server tone wins
+  const source = await page();
+  assert.ok(source.includes('ACTIONS PRIORITAIRES') && source.includes('className="ai-highlights"'));
+  assert.ok(source.includes("className={caution?'caution':undefined}") && source.includes('À vérifier avant d’agir'));
+  const css = await readFile(new URL('../src/ai.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ai-highlights \{ display: grid; grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
+  assert.match(css, /@media \(max-width: 860px\) \{[^}]*\n[\s\S]*?\.ai-highlights \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
+  assert.match(css, /\.ai-actions li\.caution, \.ai-actions li\.caution:first-child \{/);
+});

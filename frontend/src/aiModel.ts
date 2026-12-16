@@ -44,9 +44,35 @@ export type Regimes={available:boolean;reason?:string;status?:string;n_blocks:nu
  n_clusters:number;silhouette:number|null;silhouette_sample:number;silhouette_note:string;merged_note:string|null;regimes:Regime[];
  totals:{hours:number;energy_kwh:number;cost_mad:number|null};method:string;synthetic_tariff:boolean};
 
-export type BriefAction={priority:number;title:string;detail:string;impact_mad_year:number|null;impact_mad_batch?:number|null;source:string};
+export type BriefAction={priority:number;title:string;detail:string;impact_mad_year:number|null;impact_mad_batch?:number|null;source:string;
+ tone?:'routine'|'caution'};
+export type BriefTone='ok'|'warn'|'neutral';
+export type BriefHighlight={key:string;label:string;value:string;detail:string;tone:BriefTone};
+export type BriefPoint={label:string;text:string;tone?:BriefTone};
+/** `highlights` / `summary_points` are absent from briefs cached before the redesign: the UI then shows `summary`. */
 export type Brief={available:boolean;status?:string;reason?:string;generated_at:string;engine:string;summary:string;actions:BriefAction[];
+ highlights?:BriefHighlight[];summary_points?:BriefPoint[];
  kpis:Record<string,unknown>;sources:string[];llm:{enabled:boolean;used:boolean;narrative?:string;error?:string}};
+
+const BRIEF_TONES:readonly string[]=['ok','warn','neutral'];
+export function briefTone(tone:unknown):BriefTone{return typeof tone==='string'&&BRIEF_TONES.includes(tone)?tone as BriefTone:'neutral';}
+const filled=(v:unknown)=>typeof v==='string'&&v.trim()!=='';
+/** Valid tiles only (older or partial payloads degrade to none rather than to broken tiles). */
+export function briefHighlights(brief:Pick<Brief,'highlights'>):BriefHighlight[]{
+ if(!Array.isArray(brief.highlights))return [];
+ return brief.highlights.filter(h=>h&&filled(h.label)&&filled(h.value)).map(h=>({key:String(h.key??h.label),label:h.label,value:h.value,
+   detail:typeof h.detail==='string'?h.detail:'',tone:briefTone(h.tone)}));
+}
+/** Takeaway bullets, or null when the brief predates them: the caller falls back to `summary`. */
+export function briefPoints(brief:Pick<Brief,'summary_points'>):BriefPoint[]|null{
+ const points=Array.isArray(brief.summary_points)?brief.summary_points.filter(p=>p&&filled(p.label)&&filled(p.text)):[];
+ return points.length?points.map(p=>({label:p.label,text:p.text,tone:briefTone(p.tone)})):null;
+}
+/** 'caution' = verify before acting. Briefs cached before the `tone` field are recognised by their title. */
+export function actionTone(action:Pick<BriefAction,'title'|'tone'>):'routine'|'caution'{
+ if(action.tone==='caution'||action.tone==='routine')return action.tone;
+ return /condensateurs|câblage|onduleur/i.test(action.title)?'caution':'routine';
+}
 
 export type ComponentState={ok:boolean;ms:number;error?:string};
 export type AiStatus={last_run_utc:string|null;last_success_utc?:string|null;trigger?:string;duration_ms?:number;write_ms?:number;
