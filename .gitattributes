@@ -1,0 +1,4 @@
+# Binary artefacts: never convert line endings.
+*.pdf binary
+*.zip binary
+*.png binary

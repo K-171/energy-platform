@@ -1,0 +1,588 @@
+
+# Additional Engineering Requirements — Forge & Foundry Energy Platform
+
+Integrate the following electrical engineering, energy auditing, and Moroccan electricity-billing requirements into the application currently under development.
+
+These formulas come from Professor Hafiane's previous energy-auditing courses and examinations. Implement the relevant calculations as tested, reusable functions—not merely as formulas displayed in the UI.
+
+## 1. Project context
+
+We are developing an industrial energy monitoring and billing platform for the Forge & Foundry department at ENSAM Meknès.
+
+**Existing hardware:**
+
+- Schneider Electric PowerLogic PM5110 electricity meter.
+- Raspberry Pi running Node-RED.
+- Modbus RTU communication over USB-RS485.
+- A working acquisition flow that generates structured JSON snapshots approximately once per minute.
+
+The PM5110 provides:
+
+- Three-phase voltages and currents.
+- Active, reactive and apparent power.
+- Power factor.
+- Grid frequency.
+- Cumulative imported/exported electrical energy.
+- Historical maximum demand.
+
+**Current development approach:**
+
+Develop and test everything locally on Windows using realistic simulated measurements. Raspberry Pi integration will happen later.
+
+Do not modify the existing Node-RED acquisition flow during local development.
+
+Huawei inverter integration is currently out of scope.
+
+## 2. Essential electrical formulas
+
+### 2.1 Three-phase electrical power
+
+For a balanced, sinusoidal three-phase system:
+
+\[
+P=\sqrt{3}UI\cos\varphi
+\]
+
+\[
+Q=\sqrt{3}UI\sin\varphi
+\]
+
+\[
+S=\sqrt{3}UI
+\]
+
+\[
+PF=\frac{P}{S}
+\]
+
+Under sinusoidal conditions:
+
+\[
+S^2=P^2+Q^2
+\]
+
+Units:
+
+- \(P\): active power (kW).
+- \(Q\): reactive power (kvar).
+- \(S\): apparent power (kVA).
+- \(U\): line-to-line voltage (V).
+- \(I\): line current (A).
+
+When calculating power from volts and amperes, divide by 1,000 to obtain kW or kVA.
+
+**Implementation requirements:**
+
+- Prefer the PM5110's directly measured electrical quantities.
+- Use theoretical relationships for consistency checks, simulations and diagnostics.
+- Do not assume the three phases are perfectly balanced.
+- Account for the distinction between true power factor and displacement power factor in the presence of harmonics.
+- Display unavailable power-factor readings as `null` or "Indisponible", never as zero.
+
+### 2.2 Energy consumption
+
+For constant power:
+
+\[
+E=Pt
+\]
+
+For variable power:
+
+\[
+E=\int_{t_1}^{t_2}P(t)\,dt
+\]
+
+For power samples:
+
+\[
+E\approx\sum_i P_i\Delta t_i
+\]
+
+**Primary calculation using the Schneider's cumulative meter:**
+
+\[
+\boxed{\Delta E=E_{\mathrm{index,final}}-E_{\mathrm{index,initial}}}
+\]
+
+This must be our preferred method for calculating imported electricity consumption.
+
+Do not confuse cumulative energy with daily or monthly consumption.
+
+Do not silently accept negative energy differences, meter resets, register rollovers, corrupted values or communication gaps.
+
+When power integration is used as a fallback, label the resulting energy as estimated and document its uncertainty.
+
+### 2.3 Average power
+
+\[
+\boxed{P_{\mathrm{avg}}=\frac{E}{T}}
+\]
+
+Implement hourly, daily and billing-period average-power indicators.
+
+Distinguish average power from maximum demand.
+
+Maximum demand must follow the meter's configured demand interval and relevant billing rules; it must not be calculated by simply selecting the highest instantaneous sample.
+
+## 3. Moroccan electricity billing — Core requirement
+
+This is the primary financial objective of the project.
+
+The application must support Morocco's actual electricity tariff structures, including time-of-use pricing and seasonal schedules where applicable.
+
+### 3.1 Consumption charges
+
+\[
+\boxed{
+RC=E_{HP}r_{HP}+E_{HPL}r_{HPL}+E_{HC}r_{HC}
+}
+\]
+
+Where:
+
+- \(E_{HP}\): consumption during peak hours (kWh).
+- \(E_{HPL}\): consumption during full-rate hours (kWh).
+- \(E_{HC}\): consumption during off-peak hours (kWh).
+- \(r_j\): applicable tariff (MAD/kWh).
+
+General implementation:
+
+\[
+\boxed{RC=\sum_j E_jr_j}
+\]
+
+Each energy increment must be assigned to the tariff applicable during its actual measurement interval.
+
+**Requirements:**
+
+- Support seasonal time-of-use schedules.
+- Support tariff changes with effective dates.
+- Support the actual electricity provider and supply-contract category.
+- Respect Morocco's applicable time-zone rules and contractual tariff-hour definitions.
+- Store acquisition timestamps in UTC.
+- Display dates in `Africa/Casablanca`.
+- Handle daylight-saving and Ramadan time adjustments correctly.
+- Flag intervals whose consumption cannot be accurately allocated because of missing measurements.
+
+### 3.2 Subscribed-power charges
+
+The professor's simplified course formula is:
+
+\[
+RP=\frac{a}{12}S_{\mathrm{sub}}
+\]
+
+Where:
+
+- \(a\): annual subscription premium in MAD/(kVA·year).
+- \(S_{\mathrm{sub}}\): subscribed apparent power (kVA).
+
+Implement this only when the verified contract uses the corresponding calculation.
+
+The application must also accommodate other contractual subscribed-power structures.
+
+### 3.3 Subscribed-power exceedance
+
+The historical course uses:
+
+\[
+RDPS=
+1.5\frac{a}{12}
+\max(0,S_{\max}-S_{\mathrm{sub}})
+\]
+
+However, real contracts may calculate exceedances differently, including separate tariff periods and different demand measurements.
+
+**Do not hardcode this formula as a universal Moroccan billing rule.**
+
+Implement contractual exceedance rules as configurable calculation methods.
+
+Do not use the PM5110's historical maximum-demand register as the current monthly billing maximum unless its measurement window and reset period have been verified.
+
+### 3.4 Power-factor penalties
+
+The historical course gives:
+
+\[
+M_{PF}=2\max(0,PF_{\min}-PF_m)B
+\]
+
+Where:
+
+\[
+B=RC+RP+RDPS
+\]
+
+The coefficient 2 corresponds to a 2% penalty for each 0.01 shortfall in power factor.
+
+Important:
+
+- The course uses a threshold of 0.8 in some exercises.
+- Official ONEE documentation describes 0.9 for certain tariff options.
+- The applicable threshold and formula must come from ENSAM's actual contract.
+- Monthly billing power factor must be calculated using the appropriate billing measurements, not an arbitrary instantaneous sample.
+- If the necessary reactive-energy measurements are unavailable, do not invent a penalty.
+
+### 3.5 Total electricity bill
+
+Implement a configurable billing model:
+
+\[
+\boxed{
+F=
+RC+RP+RDPS+M_{PF}
++C_{\mathrm{other}}
++C_{\mathrm{taxes}}
+-C_{\mathrm{credits}}
+}
+\]
+
+Only include charges applicable under the selected contract.
+
+Distinguish prices excluding tax from prices including tax to avoid double-counting VAT.
+
+Use decimal-safe financial calculations and explicit rounding rules.
+
+**Critical requirement:** Never invent electricity tariff rates, tax percentages or contractual conditions. Official tariff publications may serve as references, but ENSAM's actual electricity invoice or contract must determine the final billing configuration.
+
+Until verified, label the document:
+
+**Simulation de facture énergétique** or **Facture énergétique estimative**.
+
+If the PM5110 is an internal departmental submeter, clearly distinguish estimated departmental energy cost from the school's official utility bill. Shared fixed charges must follow an explicit cost-allocation policy.
+
+## 4. Energy performance indicators
+
+### 4.1 Energy savings
+
+\[
+\boxed{\Delta E=E_{\mathrm{reference}}-E_{\mathrm{after}}}
+\]
+
+### 4.2 Percentage savings
+
+\[
+\boxed{
+\mathrm{Savings}[\%]
+=
+100\frac{E_{\mathrm{reference}}-E_{\mathrm{after}}}
+{E_{\mathrm{reference}}}
+}
+\]
+
+Baseline and comparison periods must represent equivalent production and operating conditions, or use an explicitly normalized reference.
+
+### 4.3 Financial savings
+
+\[
+\boxed{\Delta C=F_{\mathrm{before}}-F_{\mathrm{after}}}
+\]
+
+For energy-only savings:
+
+\[
+\boxed{\Delta C=\sum_j\Delta E_jr_j}
+\]
+
+### 4.4 Optimization through load shifting
+
+For a fixed quantity of energy moved between two tariff periods:
+
+\[
+\boxed{
+\Delta C=
+E_{\mathrm{shifted}}
+(r_{\mathrm{expensive}}-r_{\mathrm{cheap}})
+}
+\]
+
+This estimates energy-charge savings only.
+
+A complete optimization must also consider:
+
+- Potential changes in maximum demand.
+- Contractual penalties.
+- Production constraints.
+- Machinery availability.
+- Operational feasibility.
+
+### 4.5 Specific energy consumption
+
+\[
+\boxed{
+SEC=\frac{E_{\mathrm{consumed}}}{Q_{\mathrm{production}}}
+}
+\]
+
+Possible units:
+
+- kWh/tonne.
+- kWh/finished part.
+- kWh/kg of material processed.
+
+This indicator is particularly interesting for Forge & Foundry.
+
+However, it must remain disabled or marked unavailable until actual production quantities are provided.
+
+### 4.6 Simple investment payback
+
+\[
+\boxed{
+T_{\mathrm{return}}=
+\frac{C_{\mathrm{investment}}}
+{\mathrm{Annual\ net\ savings}}
+}
+\]
+
+Use this in an optional energy-efficiency investment simulator.
+
+## 5. Advanced electrical optimization — Optional module
+
+### Reactive power compensation
+
+\[
+\boxed{
+Q_c=P(\tan\varphi_1-\tan\varphi_2)
+}
+\]
+
+Where:
+
+- \(Q_c\): estimated reactive compensation requirement (kvar).
+- \(P\): active power (kW).
+- \(\varphi_1\): initial displacement angle.
+- \(\varphi_2\): target displacement angle.
+
+After compensation, under the applicable sinusoidal assumptions:
+
+\[
+Q_{\mathrm{new}}=Q_{\mathrm{old}}-Q_c
+\]
+
+\[
+S_{\mathrm{new}}=\sqrt{P^2+Q_{\mathrm{new}}^2}
+\]
+
+\[
+PF_{\mathrm{new}}\approx\frac{P}{S_{\mathrm{new}}}
+\]
+
+Provide a simulator estimating:
+
+- Required reactive compensation.
+- Change in apparent power.
+- Potential power-factor improvement.
+- Potential contractual penalty reduction.
+
+Label this as a theoretical estimate, not a validated capacitor-bank design.
+
+Do not claim that compensation directly reduces active energy consumption by the same proportion as reactive power.
+
+Actual equipment selection requires harmonic, resonance and load studies.
+
+## 6. Required application modules
+
+### A. Vue d'ensemble
+
+Show:
+
+- Current active power.
+- Today's energy consumption.
+- Today's estimated energy cost.
+- Monthly/billing-period consumption.
+- Billing-period estimated cost.
+- Meter connection status.
+- Last successful measurement.
+- Current tariff period.
+- Demo/live indicator.
+- Historical power and energy graphs.
+
+### B. Supervision électrique
+
+Show:
+
+- Three-phase currents and voltages.
+- Active, reactive and apparent power.
+- Power factor.
+- Frequency.
+- Electrical trends.
+- Measurement quality.
+- Missing-data alerts.
+
+### C. Analyse de consommation
+
+Include:
+
+- Hourly, daily and monthly consumption.
+- Peak periods.
+- Consumption comparisons.
+- Operating-period analysis.
+- Historical trends.
+- Date-range filtering.
+
+### D. Analyse des coûts
+
+Include:
+
+- Cost breakdown by Moroccan tariff period.
+- Daily and monthly energy expenditure.
+- Peak/off-peak comparisons.
+- Tariff history.
+- Cost projections explicitly labeled as estimates.
+- Identification of expensive operating periods.
+
+### E. Facture énergétique
+
+Generate a professional downloadable PDF containing:
+
+- ENSAM / Forge & Foundry identification.
+- Meter identification.
+- Billing dates.
+- Initial and final cumulative energy indices.
+- Energy consumed by tariff period.
+- Applied tariffs and their sources.
+- Consumption charges.
+- Applicable subscription and additional charges.
+- Taxes and final amount.
+- Graphs.
+- Calculation methodology.
+- Measurement-quality limitations.
+- Simulation/estimate/validated status.
+
+### F. Optimisation énergétique
+
+Provide:
+
+- Time-of-use load-shifting simulator.
+- Estimated savings.
+- Before/after comparisons.
+- Optional power-factor compensation simulator.
+- Optional investment-payback calculations.
+
+### G. Paramètres et tarifs
+
+Allow authorized users to configure:
+
+- Electricity provider.
+- Supply contract.
+- Tariff category.
+- Effective dates.
+- Seasonal schedules.
+- Tariff rates.
+- Subscribed power.
+- Fixed charges.
+- Taxes.
+- Penalties.
+- Source references.
+
+Preserve tariff versions so historical invoices can be reproduced.
+
+## 7. Data integrity and engineering constraints
+
+This is mandatory.
+
+- Use real PM5110 cumulative imported-energy readings as the primary source of consumption.
+- Never confuse instantaneous power (kW) with energy (kWh).
+- Never confuse cumulative energy with monthly energy.
+- Never confuse historical maximum demand with monthly demand.
+- Do not assume the meter measures the entire department until verified.
+- Do not assume that PV production is included in the data.
+- Do not invent missing electrical measurements.
+- Preserve `null`, stale and invalid measurement states.
+- Detect meter resets, rollovers, duplicate samples and communication gaps.
+- Do not assign energy across unknown time-of-use periods without an explicit estimation method and uncertainty flag.
+- Verify current-transformer ratios on site; do not apply CT scaling twice if the PM5110 already reports primary values.
+- Keep all calculations unit-consistent.
+- Add automated tests for the electrical and financial calculation engines.
+
+## 8. Software requirements
+
+Use the agreed architecture unless the existing project has already established an equally suitable alternative:
+
+- React + TypeScript + Vite.
+- Tailwind CSS and an accessible component system.
+- Optimized interactive charts.
+- FastAPI backend.
+- SQLite database.
+- Existing Node-RED for Modbus acquisition.
+- Raspberry Pi as the eventual local host.
+
+Build for:
+
+- High performance.
+- Low Raspberry Pi resource consumption.
+- Local-network operation without cloud dependency.
+- Responsive desktop and mobile layouts.
+- French interface.
+- Professional industrial visual design.
+- Clear loading, error, unavailable and offline states.
+- Reliable historical storage and backups.
+- Secure configuration and ingestion endpoints.
+
+For now:
+
+- Use deterministic simulated Forge & Foundry data covering 60–90 days.
+- Simulate realistic operating shifts, large electrical loads, idle periods and demand peaks.
+- Keep simulated voltage, current, power, energy and power factor physically consistent.
+- Include a demo mode that updates measurements in real time.
+- Make the data source replaceable so the existing Node-RED JSON feed can be connected later.
+- Do not SSH into the Raspberry Pi during local development.
+
+## 9. Testing requirements
+
+Test the following cases:
+
+1. Normal cumulative-energy differences.
+2. Meter reset or rollover.
+3. Missing or duplicate measurements.
+4. Missing power-factor values.
+5. Tariff-period transitions.
+6. Seasonal tariff changes.
+7. Morocco time-zone and daylight-saving transitions.
+8. Mid-billing-period tariff revisions.
+9. Prices inclusive versus exclusive of VAT.
+10. Correct aggregation of hourly, daily and monthly consumption.
+11. Correct energy-cost totals and invoice breakdown.
+12. Contract-dependent subscribed-power and penalty calculations.
+13. Baseline comparisons with unequal production conditions.
+14. Explicit labeling of simulated or estimated financial values.
+
+## 10. Implementation priorities
+
+**Priority 1 — Mandatory**
+
+- Correct PM5110 measurement ingestion model.
+- Energy consumption calculations.
+- Moroccan time-of-use tariff engine.
+- Cost analytics.
+- Professional dashboard.
+- Energy invoice generation.
+- Automated tests.
+
+**Priority 2 — High value**
+
+- Energy performance indicators.
+- Cost comparison between periods.
+- Load-shifting optimization.
+- Tariff versioning and historical reconstruction.
+- Measurement-quality dashboard.
+
+**Priority 3 — Optional extensions**
+
+- Reactive power compensation simulator.
+- Specific energy consumption per tonne of production.
+- Investment-payback simulator.
+- Transformer/cable/pump/lighting audits when additional physical data becomes available.
+
+## Final instruction
+
+Integrate these requirements into the existing application architecture and development roadmap.
+
+Do not restart the project or discard work already completed.
+
+Identify which calculation functions, database fields, API endpoints, tests and interface components need to be added or modified.
+
+Prioritize engineering correctness, accurate Moroccan billing rules, and excellent UX.
+
+The result should be a credible energy-management platform suitable for presentation to Professor Hafiane, not merely a dashboard with attractive graphs.

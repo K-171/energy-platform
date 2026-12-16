@@ -1,0 +1,89 @@
+/* Wave 3.1 — information architecture: grouped sidebar, page tabs, collapsible methodology, overview entry strip.
+   Same palette as styles.css (emerald #1e6549 / sage #eaf2e4 / amber #c98a3d / water #2f7fa3). */
+
+/* ---------- Grouped sidebar ---------- */
+.sidebar{overflow-y:auto;scrollbar-width:thin}
+.grouped-nav{display:flex;flex-direction:column;gap:4px;margin-top:8px}
+.nav-group{display:flex;flex-direction:column;gap:2px}
+.grouped-nav .nav-label{margin:16px 12px 5px;font-size:8.5px;font-weight:650;letter-spacing:1.4px;text-transform:uppercase;color:#a0aa9c}
+.grouped-nav .nav-group:first-child .nav-label{margin-top:10px}
+.sidebar .grouped-nav button{padding:9px 12px;gap:11px}
+.sidebar-bottom{padding-top:22px}
+.project-note{margin-bottom:14px}
+
+/* ---------- Page tabs (WAI-ARIA tabs) ---------- */
+.page-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 20px;padding:4px;background:#f7f8f3;border:1px solid #e6ebdf;border-radius:9px;width:fit-content;max-width:100%}
+.page-tabs [role=tab]{display:inline-flex;align-items:center;gap:7px;padding:8px 14px;font-size:11.5px;font-weight:550;color:#6e7b6c;border-radius:6px;white-space:nowrap;transition:background .15s,color .15s}
+.page-tabs [role=tab]:hover{color:#2f5a43;background:#eef3e8}
+.page-tabs [role=tab].selected{background:#fff;color:#1e6549;font-weight:650;box-shadow:0 1px 3px #112e2518,inset 0 -2px 0 #2f7d5b}
+.page-tabs [role=tab]:focus-visible{outline:2px solid #2f7d5b;outline-offset:1px}
+.tab-badge{min-width:17px;height:17px;padding:0 5px;border-radius:9px;display:inline-grid;place-items:center;font-size:9.5px;font-weight:700;background:#e4ece0;color:#3d5f48}
+.tab-badge.tone-warning{background:#f6e7cf;color:#8a5a19}
+.tab-badge.tone-critical{background:#f6dcd5;color:#9b3b27}
+.notice+.page-tabs{margin-top:14px}
+.tab-panel{outline:none;min-width:0}
+.ai-page>*{min-width:0}
+.tab-panel[hidden]{display:none!important}
+.tab-panel>.mt:first-child,.tab-panel>.card:first-child{margin-top:0}
+.tab-panel:focus-visible{box-shadow:0 0 0 2px #2f7d5b33;border-radius:9px}
+
+/* ---------- Collapsible methodology ---------- */
+.method-note{margin-top:14px;border-top:1px dashed #e2e8dc;padding-top:9px;font-size:10.5px;color:#738270}
+.method-note>summary{list-style:none;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:10.5px;font-weight:600;color:#5f7a62;padding:3px 7px 3px 4px;border-radius:5px;user-select:none}
+.method-note>summary::-webkit-details-marker{display:none}
+.method-note>summary:hover{background:#f1f6ec;color:#2f5a43}
+.method-note>summary:focus-visible{outline:2px solid #2f7d5b;outline-offset:1px}
+.method-chevron{transition:transform .18s ease}
+.method-note[open] .method-chevron,.manual-sims[open]>summary .method-chevron{transform:rotate(180deg)}
+.method-note-body{margin-top:7px;padding:10px 12px;background:#f7f9f4;border:1px solid #e8ede2;border-radius:7px;line-height:1.75;color:#6a7a66}
+.method-note-body p{margin:0}
+.method-note-body p+p{margin-top:6px}
+.method-note-body svg{vertical-align:-2px;margin-right:4px}
+.water-sentinel .method-note{border-top-color:#0000001a}
+.water-sentinel .method-note-body{background:#ffffffa8}
+
+/* ---------- Optimisation: collapsed manual what-if calculators ---------- */
+.manual-sims{margin-top:20px;border:1px solid #e2e8dc;border-radius:9px;background:#fbfcf8}
+.manual-sims>summary{list-style:none;display:flex;align-items:center;gap:12px;padding:15px 18px;cursor:pointer;color:#33473c}
+.manual-sims>summary::-webkit-details-marker{display:none}
+.manual-sims>summary>svg:first-child{color:#c98a3d;flex:none}
+.manual-sims>summary span{display:flex;flex-direction:column;gap:3px;min-width:0}
+.manual-sims>summary strong{font-size:13px}
+.manual-sims>summary small{font-size:10.5px;color:#7a8776;line-height:1.55}
+.manual-sims>summary .method-chevron{margin-left:auto;flex:none;color:#7a8776}
+.manual-sims>summary:hover{background:#f4f8ef;border-radius:9px}
+.manual-sims>summary:focus-visible{outline:2px solid #2f7d5b;outline-offset:2px;border-radius:9px}
+.manual-sims-body{padding:0 16px 4px}
+.manual-sims-body>.card{margin-top:0;margin-bottom:16px}
+
+/* ---------- Vue d’ensemble: entry strip ---------- */
+.entry-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:-6px 0 22px}
+.entry-tile{display:flex;align-items:center;gap:11px;padding:12px 14px;background:#fff;border:1px solid #e2e8dc;border-radius:9px;text-align:left;min-width:0;transition:border-color .15s,box-shadow .15s}
+.entry-tile:hover{border-color:#bcd3bf;box-shadow:0 3px 10px #21371c0d}
+.entry-tile:focus-visible{outline:2px solid #2f7d5b;outline-offset:2px}
+.entry-icon{width:34px;height:34px;flex:none;border-radius:8px;display:grid;place-items:center;background:#eaf2e4;color:#1e6549}
+.entry-icon.tone-solar{background:#fbf1df;color:#b27420}
+.entry-icon.tone-water{background:#e4f0f5;color:#2f7fa3}
+.entry-icon.tone-warning{background:#f8ecd8;color:#a8681d}
+.entry-icon.tone-critical{background:#f8e2dc;color:#b4543a}
+.entry-text{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.entry-text small{font-size:9.5px;letter-spacing:.3px;color:#87927f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.entry-text strong{font-size:17px;font-weight:700;color:#1f3328;letter-spacing:-.3px;line-height:1.15}
+.entry-text strong em{font-style:normal;font-size:10.5px;font-weight:550;color:#7d8a78;letter-spacing:0}
+.entry-text .pill{align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.entry-arrow{color:#a5b0a1;flex:none}
+.entry-tile:hover .entry-arrow{color:#1e6549}
+
+@media(max-width:1200px){
+ .entry-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:1000px){
+ .sidebar .grouped-nav button{padding:8px 10px;gap:9px}
+ .page-tabs{width:100%}
+ .page-tabs [role=tab]{padding:7px 11px;font-size:11px}
+}
+@media(max-width:600px){
+ .entry-strip{grid-template-columns:1fr}
+ .page-tabs{flex-wrap:nowrap;overflow-x:auto}
+}
+@media(prefers-reduced-motion:reduce){.method-chevron,.page-tabs [role=tab],.entry-tile{transition:none}}

@@ -1,0 +1,37 @@
+# Python & virtual environments
+.venv/
+.runtime-venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Frontend (Node / Vite / TypeScript)
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+
+# Local data, databases, secrets & exports
+data/*
+!data/.gitkeep
+output/
+backups/
+.*-backup.*/
+.audit-backup.*/
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.db
+*.db-*
+*.pem
+*.key
+local-secret.txt
+.env
+.env.*
+!.env.example
+*.env
+
+# Logs & temporary archives
+*.log
+*.zip
+*.tar.gz
+audit_bundle.txt
