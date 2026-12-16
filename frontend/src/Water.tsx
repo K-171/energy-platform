@@ -117,7 +117,7 @@ function WaterChart({history,metric}:{history:WaterHistory;metric:WaterMetric}){
  </div>;
 }
 
-function HistoryCard(){
+function HistoryCard({topic}:{topic?:string|null}){
  const [days,setDays]=useState<number>(7),[metric,setMetric]=useState<WaterMetric>('flow');
  const {data,error}=useWaterHistory(days);
  const notice=data&&collectionNotice(data.collection_started_utc,data.start_utc);
@@ -129,7 +129,7 @@ function HistoryCard(){
      <div className="segmented" role="group" aria-label="Période">{WATER_PERIODS.map(([value,label])=><button key={value} className={days===value?'selected':''} aria-pressed={days===value} onClick={()=>setDays(value)}>{label}</button>)}</div></div>}/>
    {error&&<Notice warning>{error}</Notice>}
    {!data?<p className="muted">Chargement…</p>:<>
-     {notice&&<Notice>{data.collection_started_utc?`Collecte démarrée le ${dateTime(data.collection_started_utc)} : l’historique se construit minute après minute, les périodes antérieures restent vides (jamais comptées comme nulles).`:'Collecte en attente du premier message dem : aucune donnée enregistrée pour le moment.'}</Notice>}
+     {notice&&<Notice>{data.collection_started_utc?`Collecte démarrée le ${dateTime(data.collection_started_utc)} : l’historique se construit minute après minute, les périodes antérieures restent vides (jamais comptées comme nulles).`:`Collecte en attente du premier message ${topic?'du topic '+topic:'du topic configuré'} : aucune donnée enregistrée pour le moment.`}</Notice>}
      <div className="metric-grid water-kpis">
        <Metric label="Volume de la période" value={volume.value==null?'—':format(volume.value,volume.digits)} unit={volume.unit} detail={`${format(data.measured_minutes/60,1)} h mesurées`}/>
        <Metric label="Coût indicatif" value={format(data.cost_mad,2)} unit="MAD" detail={`${format(data.tariff_mad_per_m3,2)} MAD/m³ · tarif configurable`}/>
@@ -166,7 +166,7 @@ function EpisodesCard(){
 function CampusCard({live}:{live:WaterLive|null}){
  const share=sharePct(live?.flow_l_min,live?.campus_total_l_min);
  return <section className="card" aria-label="Répartition campus et source">
-   <CardTitle eyebrow="13 DÉBITMÈTRES DU CAMPUS · TOPIC dem" title="Répartition campus & source"/>
+   <CardTitle eyebrow={`DÉBITMÈTRES DU CAMPUS · TOPIC ${live?.source.topic||'campus'}`} title="Répartition campus & source"/>
    <div className="water-share" role="img" aria-label={share==null?'Part Forge indisponible':`Forge ${format(share,1)} % du débit campus`}>
      <div className="water-share-bar"><span style={{width:`${share??0}%`}}/></div>
      <div className="water-share-legend"><span><i style={{background:WATER_COLOR}}/>Forge <strong>{live?.flow_l_min!=null?format(live.flow_l_min,2)+' L/min':'—'}</strong></span>
@@ -197,14 +197,14 @@ export function WaterPage({water}:{water:WaterState}){
      <Stat label="Débit Forge" value={live?.flow_l_min} unit="L/min" digits={2} icon={Droplets}
        detail={live?.status==='live'?`Dernier message ${live.age_s!=null?'il y a '+format(live.age_s,0)+' s':''}`:'Flux indisponible : valeur masquée'}/>
      <Stat label="Part du campus" value={share} unit="%" icon={Gauge}
-       detail={live?.campus_total_l_min!=null?`Campus ${format(live.campus_total_l_min,2)} L/min (13 débitmètres)`:'Total campus indisponible'}/>
+       detail={live?.campus_total_l_min!=null?`Campus ${format(live.campus_total_l_min,2)} L/min · débitmètres du campus`:'Total campus indisponible'}/>
      <Stat label="Volume du jour" value={volume.value} unit={volume.unit} digits={volume.digits} icon={Waves}
        detail={`Depuis minuit (Casablanca) · ${format(live?.today_volume_m3,3)} m³`}/>
      <Stat label="Coût indicatif du jour" value={live?.today_cost_mad} unit="MAD" icon={Wallet} dark
        detail={`${format(live?.tariff_mad_per_m3,2)} MAD/m³ · tarif indicatif configurable`}/>
    </section>
    <Sentinel live={live}/>
-   <HistoryCard/>
+   <HistoryCard topic={live?.source.topic}/>
    <div className="two-columns mt water-bottom"><CampusCard live={live}/><EpisodesCard/></div>
    <MethodNote summary="Périmètre & coûts">Données eau découplées de l’électricité : aucune incidence sur la facturation PM5110, le PV ou l’IA. Coûts indicatifs au tarif saisi dans Paramètres & tarifs.</MethodNote>
  </>;
