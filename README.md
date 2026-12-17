@@ -7,7 +7,7 @@
 [![React 18 · TypeScript](https://img.shields.io/badge/React%2018-TypeScript-3178C6?logo=react&logoColor=white)](frontend/package.json)
 [![SQLite (WAL)](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](backend/app/store.py)
 [![Raspberry Pi 4](https://img.shields.io/badge/Raspberry%20Pi-4-A22846?logo=raspberrypi&logoColor=white)](deploy/pi/README.md)
-[![Tests: 331 passing](https://img.shields.io/badge/tests-331%20passing-2E7D32)](#deep-dive-reference)
+[![Tests: 339 passing](https://img.shields.io/badge/tests-339%20passing-2E7D32)](#deep-dive-reference)
 
 **[Features](#features)** · **[Architecture](#architecture)** · **[Screenshots](#screenshots)** · **[Quick Start](#quick-start)** · **[Configuration](#site-configuration)** · **[API](#deep-dive-reference)**
 
@@ -254,17 +254,17 @@ energy-platform/
 <br>
 
 ```bash
-# Backend: 279 tests (billing, DST, tariffs, ingestion, PDF, engineering, AI, PV, water, alerts, security)
+# Backend: 280 tests (billing, DST, tariffs, ingestion, PDF, engineering, AI, PV, water, alerts, security)
 python -m pytest backend/tests -q
 
-# Frontend: type-check and production build, then 52 tests on the pure UI models
+# Frontend: type-check and production build, then 59 tests on the pure UI models
 cd frontend
 npm ci
 npm run build
 npm test
 ```
 
-**331 tests in total** (279 backend + 52 frontend). The backend suite disables every background worker and opens no socket or network connection, and the `site_defaults` tests check that an unconfigured collector never connects. To regenerate the offline preview from a clean demo database, run `npm run build` in `frontend`, then `python build_preview.py` with `ENERGY_DATA_DIR` pointing at an empty folder.
+**339 tests in total** (280 backend + 59 frontend). The backend suite disables every background worker and opens no socket or network connection, and the `site_defaults` tests check that an unconfigured collector never connects. To regenerate the offline preview from a clean demo database, run `npm run build` in `frontend`, then `python build_preview.py` with `ENERGY_DATA_DIR` pointing at an empty folder.
 
 </details>
 
