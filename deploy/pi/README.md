@@ -184,12 +184,12 @@ Le script :
 2. prend les empreintes de facturation (rapports clos 1/7/30/60 jours et factures figées : JSON, base de facture, PDF), l’empreinte de toutes les minutes `mqtt_live`, la structure de `/api/live` et `/api/dashboard`, et la mémoire RSS du service après un tableau de bord 60 jours ;
 3. installe, redémarre `forge-energy.service` et attend `/api/health` ;
 4. compare facturation et `mqtt_live` (identiques bit à bit) ;
-5. teste chaque nouveau point d’accès sur `http://127.0.0.1:8088` (réponse < 0,5 s une fois chaud, bilan énergétique et bornes du simulateur BESS, THD annoncé « non mesuré », rejet d’une capacité hors bornes), le tableau de bord 60 jours (< 0,7 s une fois chaud) et la mémoire (≤ +60 Mo) ;
+5. teste chaque nouveau point d’accès sur `http://127.0.0.1:8088` (réponse < 0,5 s une fois chaud, bilan énergétique et bornes du simulateur BESS, THD annoncé « non mesuré » tant qu’aucun relevé harmonique n’existe, rejet d’une capacité hors bornes), le tableau de bord 60 jours (< 0,7 s une fois chaud) et la mémoire (≤ +60 Mo) ;
 6. active la nouvelle interface.
 
 Tout contrôle en échec restaure automatiquement la version précédente (fichiers, `engineering.py` supprimé, interface) et redémarre le service. Le script ne touche ni au service de tunnel SSH distant, ni à SSH, ni à `/etc/dhcpcd.conf`, ni au pare-feu ou au réseau.
 
-Limites affichées telles quelles : les harmoniques (THD) ne sont pas relevées par le poller PM5110 ; les tensions et courants par phase ne sont disponibles que dans les 14 jours de relevés bruts conservés ; sur les données actuelles le réactif est surtout capacitif (Q < 0), la page le signale et ne recommande alors aucun condensateur.
+Limites affichées telles quelles : les harmoniques (THD) ne sont relevées que si le flow PM5110 importé contient le bloc `harmonics` (registres 21300–21339, lu à +14 s) ; elles restent alors limitées, comme les tensions et courants par phase ne sont disponibles que dans les 14 jours de relevés bruts conservés ; sur les données actuelles le réactif est surtout capacitif (Q < 0), la page le signale et ne recommande alors aucun condensateur.
 
 ## Wave 2 : moteur IA physique « Intelligence IA » (mise à jour incrémentale)
 

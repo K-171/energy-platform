@@ -32,17 +32,19 @@ def test_pm5110_import_preserves_separate_modbus_getters_and_shortens_poll(flow)
     assert {key: (node['adr'], node['quantity']) for key, node in getters.items()} == {
         'currents': ('2999', '6'), 'voltage_ll': ('3019', '6'), 'voltage_ln': ('3027', '6'),
         'power': ('3053', '24'), 'energy': ('2699', '12'), 'frequency': ('3109', '2'),
-        'power_factor': ('3191', '2'), 'demand': ('3769', '6'),
+        'power_factor': ('3191', '2'), 'demand': ('3769', '6'), 'harmonics': ('21299', '40'),
     }
     assert all(node['unitid'] == '1' and node['server'] == '9f467f957b517396' for node in getters.values())
     assert flow['ffpm5110_inject_poll']['repeat'] == '60'
     assert re.search(r'\bMAX_AGE_MS\s*=\s*45000\s*;', flow['ffpm5110_snapshot']['func'])
     delays = [flow[f'ffpm5110_wait_{block}'] for block in
-              ('voltage_ll', 'voltage_ln', 'power', 'energy', 'frequency', 'power_factor', 'demand', 'snapshot')]
+              ('voltage_ll', 'voltage_ln', 'power', 'energy', 'frequency', 'power_factor', 'demand', 'harmonics',
+               'snapshot')]
     assert all(node['timeoutUnits'] == 'milliseconds' for node in delays)
     times = [0, *(int(node['timeout']) for node in delays)]
-    assert times[-1] == 14000
+    assert times[-2:] == [14000, 15750]   # THD read at +14 s, snapshot assembled at +15.75 s.
     assert all(1500 <= b - a <= 2000 for a, b in zip(times, times[1:]))
+    assert 'ffpm5110_read_harmonics' in flow['ffpm5110_catch_errors']['scope']
 
 
 NODE_HARNESS = r'''

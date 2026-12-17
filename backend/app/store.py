@@ -253,7 +253,29 @@ def maybe_prune_raw_snapshots():
             LOGGER.exception('Échec du nettoyage des relevés bruts. Les mesures restent conservées.')
 
 
+def harmonic_percent(value):
+    """THD add-on value: a finite, non-negative percentage, otherwise null (never rejects the minute)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return value + 0.0   # -0.0 -> 0.0
+
+
+def sanitize_harmonics(snapshot):
+    """Null out unusable THD keys before the raw JSON is stored.
+
+    A NaN written into ``raw`` would make SQLite's json_extract fail on the whole
+    14-day window. Only ``thd_*`` keys are touched, so snapshots without THD are
+    stored byte for byte as before, and no billing column ever depends on them.
+    """
+    measurements = snapshot.get('measurements') or {}
+    if not any(key.startswith('thd_') for key in measurements):
+        return snapshot
+    return {**snapshot, 'measurements': {key: harmonic_percent(value) if key.startswith('thd_') else value
+                                         for key, value in measurements.items()}}
+
+
 def ingest(snapshot):
+    snapshot = sanitize_harmonics(snapshot)
     now = datetime.now(UTC)
     t = parse_time(snapshot['timestamp'])
     if t > now+timedelta(minutes=5):

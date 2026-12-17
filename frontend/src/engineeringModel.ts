@@ -13,9 +13,19 @@ export type MonthlySurcharge = {
   month: string; active_kwh: number; inductive_kvarh: number; capacitive_kvarh: number; cos_phi_onee: number | null;
   tan_phi_onee: number | null; energy_base_ht_mad: Num; surcharge_mad: Num | null; covered_hours: number;
 };
+export type ThdPhase = { phase: string; p95_pct: number; max_pct: number; max_at_local: string; samples: number };
+export type ThdStat =
+  | { available: false; reason: string }
+  | { available: true; phases: ThdPhase[]; p95_pct: number; p95_phase: string; max_pct: number; max_phase: string;
+      max_at_local: string; samples: number; basis?: string; status?: 'ok' | 'warning' | 'critical' };
+export type Harmonics =
+  | { available: false; reason: string }
+  | { available: true; reference_pct: number; warning_pct: number; current_high_pct: number; current_min_kw: number;
+      voltage: ThdStat; current: ThdStat; idle_samples: number; samples: number; first_local: string; last_local: string;
+      sampling: string; window_days: number };
 export type PowerQuality = {
   available: boolean; reason?: string; capabilities: Record<string, Capability>;
-  voltage_unbalance: UnbalanceStat; current_unbalance: UnbalanceStat;
+  voltage_unbalance: UnbalanceStat; current_unbalance: UnbalanceStat; harmonics?: Harmonics;
   settings: { pf_threshold: number; target_pf: number; capex_mad_per_kvar: number };
   energy_weighted?: {
     active_kwh: number; inductive_kvarh: number; capacitive_kvarh: number; metered_reactive_kvarh: number | null;
@@ -27,7 +37,7 @@ export type PowerQuality = {
   capacitor_bank?: {
     p_ref_kw: number | null; p_ref_basis: string; tan_phi_1: number | null; tan_phi_2: number; target_pf: number;
     qc_kvar: number | null; formula: string; capex_mad: Num | null; payback_years: number | null;
-    qc_if_sign_inverted_kvar: number | null; verdict: string;
+    qc_if_sign_inverted_kvar: number | null; verdict: string; harmonic_risk?: boolean | null;
     steps: { step_kvar: number; steps: number; installed_kvar: number; composition: string; note: string } | null;
   };
   note?: string;
@@ -189,4 +199,42 @@ export function monthLabel(month: string): string {
   const [year, value] = month.split('-').map(Number);
   const names = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
   return names[value - 1] ? `${names[value - 1]} ${year}` : month;
+}
+
+/* ------------------------------------------------------------------ THD ---- */
+
+type Measurements = Record<string, number | string | null | undefined> | null | undefined;
+
+/** Per-phase THD rows of the live table: [label, key prefix, key suffix, unit]. */
+export const THD_ROWS = [
+  ['THD courant', 'thd_current_l', '_pct', '%'],
+  ['THD tension phase-neutre', 'thd_voltage_l', '_n_pct', '%'],
+] as const;
+
+/** Only the THD rows the live snapshot actually carries (a number on at least one phase). */
+export function thdRows(measurements: Measurements) {
+  return THD_ROWS.filter(([, prefix, suffix]) =>
+    [1, 2, 3].some(i => typeof measurements?.[prefix + i + suffix] === 'number'));
+}
+
+/** Tile tone from the voltage THD status (P95 vs 5 % / EN 50160 8 %). */
+export function thdTone(harmonics: Harmonics | undefined): Tone {
+  if (!harmonics?.available || !harmonics.voltage.available) return 'neutral';
+  const status = harmonics.voltage.status;
+  return status === 'critical' ? 'critical' : status === 'warning' ? 'amber' : 'green';
+}
+
+export function thdVerdict(harmonics: Harmonics | undefined): string | null {
+  if (!harmonics?.available) return null;
+  if (!harmonics.voltage.available) return 'THD tension non relevé';
+  const status = harmonics.voltage.status;
+  return status === 'critical' ? 'Au-delà de la référence EN 50160'
+    : status === 'warning' ? 'Distorsion à surveiller' : 'Distorsion faible';
+}
+
+/** "V1 1,8 · V2 1,5 · V3 1,9 %" from the per-phase P95 values. */
+export function thdPhases(stat: ThdStat, digits = 1): string {
+  if (!stat.available) return '';
+  return stat.phases.map(p => `${p.phase} ${p.p95_pct.toLocaleString('fr-FR', { maximumFractionDigits: digits })}`)
+    .join(' · ') + ' %';
 }

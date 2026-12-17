@@ -76,3 +76,4 @@ button.heatmap-cell:focus-visible, .heatmap-scroll:focus-visible {
 }
 .invoice-reconciliation dd { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .invoice-reconciliation p { margin: 8px 0 0; font-size: 12px; color: #52634f; }
+.thd-note{font-size:10px;color:#8e9984;line-height:1.7;margin-top:10px}

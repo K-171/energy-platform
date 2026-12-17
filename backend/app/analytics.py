@@ -316,6 +316,33 @@ def audit_insights(report, versions, config, seconds):
     return ranked_insights(items)
 
 
+THD_REFERENCE_PCT = 8.0     # EN 50160: THDu <= 8 % (10-minute means, 95 % of a week).
+THD_CURRENT_MIN_KW = 0.3    # Current THD is meaningless on the idle workshop's near-zero currents.
+
+
+def harmonics_diagnostics(measured, active):
+    """Instantaneous THD (PM5110 add-on block, % of the fundamental). Never part of billing."""
+    def triple(pattern):
+        return [measured(pattern.format(i=i, j=j), 'harmonics') for i, j in ((1, 2), (2, 3), (3, 1))]
+    ln = triple('thd_voltage_l{i}_n_pct')
+    ll = triple('thd_voltage_l{i}_l{j}_pct')
+    current = triple('thd_current_l{i}_pct')
+    voltages = [value for value in (*ln, *ll) if value is not None]
+    if not voltages and all(value is None for value in current):
+        return {'available': False, 'reason': 'Non mesuré : aucun bloc THD (harmonics) exploitable dans le dernier relevé.'}
+    worst = max(voltages) if voltages else None
+    return {'available': True, 'instantaneous': True, 'reference_pct': THD_REFERENCE_PCT,
+            'voltage_ln_pct': ln, 'voltage_ll_pct': ll,
+            'voltage_ln_avg_pct': measured('thd_voltage_ln_avg_pct', 'harmonics'),
+            'voltage_ll_avg_pct': measured('thd_voltage_ll_avg_pct', 'harmonics'),
+            'voltage_max_pct': worst, 'voltage_ok': None if worst is None else worst <= THD_REFERENCE_PCT,
+            'current_pct': current, 'current_min_kw': THD_CURRENT_MIN_KW,
+            'current_significant': active is not None and active > THD_CURRENT_MIN_KW,
+            'note': 'Valeurs instantanées du PM5110 (% du fondamental). La référence EN 50160 (THDu ≤ 8 %) porte sur des '
+                    'moyennes 10 min pendant 95 % d’une semaine. Le THD courant n’est significatif qu’en charge '
+                    f'(P > {THD_CURRENT_MIN_KW:g} kW).'}
+
+
 def snapshot_diagnostics(snapshot, *, synthetic=False):
     if snapshot is None:
         return None
@@ -360,7 +387,8 @@ def snapshot_diagnostics(snapshot, *, synthetic=False):
             'commissioning': {'measured_kw': active, 'expected_kw': expected, 'discrepancy_percent': discrepancy,
                               'reversed_ct_suspected': active is not None and active > 0.5 and any(
                                   p is not None and p < 0 for p in phases),
-                              'note': 'Approximation triphasée par les tensions et courants moyens. Écart rapporté à la puissance estimée.'}}
+                              'note': 'Approximation triphasée par les tensions et courants moyens. Écart rapporté à la puissance estimée.'},
+            'harmonics': harmonics_diagnostics(measured, active)}
 
 
 def diagnostic_insights(diagnostics):

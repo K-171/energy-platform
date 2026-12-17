@@ -95,3 +95,5 @@
   .eng-health-grid, .eng-bank-grid, .eng-bess-kpis, .eng-settings-grid { grid-template-columns: 1fr; }
   .eng-slider > div { grid-template-columns: 1fr; }
 }
+.eng-tile-critical { border-color: var(--crit-line); background: var(--crit-bg); }
+.eng-thd p + p { margin-top: -2px; }

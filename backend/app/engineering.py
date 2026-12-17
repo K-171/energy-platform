@@ -33,6 +33,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import store
+from .analytics import THD_CURRENT_MIN_KW, THD_REFERENCE_PCT
 from .engine import CASA, UTC, D, charge_line, money, parse_time, percentile, pf_surcharge, select_tariff
 
 ACTIVE_KW = 0.1                 # Below this, the workshop is idle (meter noise, standby).
@@ -45,6 +46,10 @@ MIN_PHASE_CURRENT_A = 0.5       # Current unbalance is meaningless on near-zero 
 CACHE_SIZE = 4
 DEMO_PREMIUM_MAD = Decimal('450')
 NOT_MEASURED = 'Non mesuré par l’acquisition actuelle'
+THD_WARNING_PCT = 5.0           # IEC 61000-2-4 class 1 level: above it, a plain bank risks resonance.
+THD_CURRENT_HIGH_PCT = 20.0     # Loaded current THD typical of drives/rectifiers: favour detuned banks.
+THD_UNAVAILABLE = {'available': False, 'reason': NOT_MEASURED + ' : aucun relevé THD (bloc harmonics du poller '
+                   'PM5110, registres 21300–21339) sur la période. Les relevés bruts sont conservés 14 jours.'}
 
 
 # ----------------------------------------------------------- connection ----
@@ -370,14 +375,132 @@ def modular_steps(qc):
             'note': 'Gradins standard 2,5 / 5 / 10 kvar ; régulateur varmétrique automatique recommandé.'}
 
 
+def raw_retention_days():
+    value = os.environ.get('ENERGY_RAW_RETENTION_DAYS', '14')
+    return int(value) if value.isdigit() else 14
+
+
+def phase_thd(con, mode, start, end):
+    """THD P95 / max per phase from the raw PM5110 JSON (14-day window), % of the fundamental.
+
+    Voltage THD uses every sample. Current THD only counts while the workshop is loaded
+    (P > THD_CURRENT_MIN_KW): on near-zero idle currents the ratio is noise.
+    """
+    start = max(start, datetime.now(UTC) - timedelta(days=raw_retention_days() + 1))
+    if start >= end:
+        return THD_UNAVAILABLE
+    params = (mode, iso(start), iso(end))
+    count = con.execute('SELECT COUNT(*) FROM readings WHERE mode=? AND timestamp>=? AND timestamp<?',
+                        params).fetchone()[0]
+    if not count:
+        return THD_UNAVAILABLE
+    stride = max(1, math.ceil(count / RAW_SAMPLE_TARGET))
+    names = ([f'thd_voltage_l{i}_n_pct' for i in (1, 2, 3)]
+             + [f'thd_voltage_l{a}_l{b}_pct' for a, b in ((1, 2), (2, 3), (3, 1))]
+             + [f'thd_current_l{i}_pct' for i in (1, 2, 3)])
+    paths = ', '.join(f"json_extract(raw, '$.measurements.{name}')" for name in names)
+    try:
+        rows = con.execute(f'SELECT timestamp, p, {paths} FROM readings WHERE mode=? AND timestamp>=? AND timestamp<? '
+                           'AND raw IS NOT NULL AND (rowid % ?) = 0 ORDER BY timestamp', (*params, stride)).fetchall()
+    except sqlite3.OperationalError:
+        return {'available': False, 'reason': 'Extension JSON SQLite indisponible : THD non calculé.'}
+
+    def valid(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+    ln, ll, current = ([[], [], []] for _ in range(3))
+    idle = 0
+    for timestamp, p, *values in rows:
+        for k in range(3):
+            if valid(values[k]):
+                ln[k].append((timestamp, values[k]))
+            if valid(values[3 + k]):
+                ll[k].append((timestamp, values[3 + k]))
+        currents = values[6:]
+        if any(valid(c) for c in currents):
+            if p is not None and p > THD_CURRENT_MIN_KW:
+                for k in range(3):
+                    if valid(currents[k]):
+                        current[k].append((timestamp, currents[k]))
+            else:
+                idle += 1
+
+    def stats(per_phase, labels):
+        phases = []
+        for label, series in zip(labels, per_phase):
+            if series:
+                worst = max(series, key=lambda item: item[1])
+                phases.append({'phase': label, 'p95_pct': rounded(percentile([v for _, v in series], 0.95), 2),
+                               'max_pct': rounded(worst[1], 2), 'max_at_local': local_iso(parse_time(worst[0])),
+                               'samples': len(series)})
+        if not phases:
+            return None
+        top = max(phases, key=lambda item: item['p95_pct'])
+        peak = max(phases, key=lambda item: item['max_pct'])
+        return {'available': True, 'phases': phases, 'p95_pct': top['p95_pct'], 'p95_phase': top['phase'],
+                'max_pct': peak['max_pct'], 'max_phase': peak['phase'], 'max_at_local': peak['max_at_local'],
+                'samples': max(item['samples'] for item in phases)}
+
+    voltage = stats(ln, ('V1', 'V2', 'V3'))
+    basis = 'phase-neutre V1/V2/V3'
+    if voltage is None:
+        voltage, basis = stats(ll, ('U12', 'U23', 'U31')), 'composée U12/U23/U31'
+    loaded = stats(current, ('I1', 'I2', 'I3'))
+    if voltage is None and loaded is None:
+        if idle:
+            return {'available': False, 'reason': f'{NOT_MEASURED} : THD courant relevé uniquement à vide '
+                    f'(P ≤ {fr(THD_CURRENT_MIN_KW)} kW), non significatif.'}
+        return THD_UNAVAILABLE
+    if voltage is not None:
+        p95 = voltage['p95_pct']
+        voltage.update(basis=basis, status='critical' if p95 > THD_REFERENCE_PCT
+                       else 'warning' if p95 > THD_WARNING_PCT else 'ok')
+    sampling = f'1 relevé brut sur {stride}' if stride > 1 else 'tous les relevés bruts'
+    stamps = [series[0][0] for series in (*ln, *ll, *current) if series]
+    lasts = [series[-1][0] for series in (*ln, *ll, *current) if series]
+    return {'available': True, 'reference_pct': THD_REFERENCE_PCT, 'warning_pct': THD_WARNING_PCT,
+            'current_high_pct': THD_CURRENT_HIGH_PCT, 'current_min_kw': THD_CURRENT_MIN_KW,
+            'voltage': voltage or {'available': False, 'reason': f'{NOT_MEASURED} : aucune valeur THD tension exploitable.'},
+            'current': loaded or {'available': False, 'reason': f'{NOT_MEASURED} : aucune valeur THD courant en charge '
+                                  f'(P > {fr(THD_CURRENT_MIN_KW)} kW) sur la fenêtre.'},
+            'idle_samples': idle, 'samples': max((v or {}).get('samples', 0) for v in (voltage, loaded)),
+            'first_local': local_iso(parse_time(min(stamps))), 'last_local': local_iso(parse_time(max(lasts))),
+            'sampling': sampling, 'window_days': raw_retention_days()}
+
+
+def resonance_note(thd):
+    """Capacitor-bank caveat: generic without THD, specific once THD is measured."""
+    if not thd.get('available'):
+        return ('Dimensionnement théorique sur le facteur de déplacement. Une étude harmonique et de résonance '
+                'reste nécessaire (THD non mesuré).')
+    v, c = thd['voltage'], thd['current']
+    vp = v['p95_pct'] if v.get('available') else None
+    cp = c['p95_pct'] if c.get('available') else None
+    measured = ' · '.join(([f'THDu P95 {fr(vp)} %'] if vp is not None else [])
+                          + ([f'THDi P95 en charge {fr(cp)} %'] if cp is not None else []))
+    if (vp is not None and vp > THD_WARNING_PCT) or (cp is not None and cp > THD_CURRENT_HIGH_PCT):
+        return (f'Distorsion harmonique notable ({measured}, relevés bruts des 14 derniers jours) : une batterie '
+                'classique risque d’entrer en résonance et d’amplifier les harmoniques. Préférer une batterie '
+                'désaccordée (selfs anti-harmoniques p = 7 %, accord ≈ 189 Hz) validée par une étude de résonance.')
+    return (f'Distorsion harmonique faible ({measured}, relevés bruts des 14 derniers jours ; référence EN 50160 : '
+            f'THDu ≤ {fr(THD_REFERENCE_PCT, 0)} %). Dimensionnement théorique sur le facteur de déplacement ; '
+            'une étude de résonance reste recommandée avant installation.')
+
+
+def harmonic_risk(thd):
+    if not thd.get('available'):
+        return None
+    v, c = thd['voltage'], thd['current']
+    return bool((v.get('available') and v['p95_pct'] > THD_WARNING_PCT)
+                or (c.get('available') and c['p95_pct'] > THD_CURRENT_HIGH_PCT))
+
+
 def phase_unbalance(con, mode, start, end):
     """NEMA unbalance from per-phase values kept in the raw PM5110 JSON (retained 14 days)."""
     unavailable = {'available': False, 'reason': NOT_MEASURED + ' : aucun relevé brut (JSON PM5110) sur la période. '
                    'Les relevés bruts par phase sont conservés 14 jours.'}
     # Raw JSON only exists for the retention window: never scan older rows for it.
-    retention = int(os.environ.get('ENERGY_RAW_RETENTION_DAYS', '14')) if os.environ.get(
-        'ENERGY_RAW_RETENTION_DAYS', '14').isdigit() else 14
-    start = max(start, datetime.now(UTC) - timedelta(days=retention + 1))
+    start = max(start, datetime.now(UTC) - timedelta(days=raw_retention_days() + 1))
     if start >= end:
         return unavailable, unavailable
     params = (mode, iso(start), iso(end))
@@ -439,9 +562,11 @@ def power_quality(mode, start, end):
             tou = Tou(versions)
             data = blocks(con, tou, mode, start, end, settings['eng_pf_threshold'])
             voltage_unbalance, current_unbalance = phase_unbalance(con, mode, start, end)
+            thd = phase_thd(con, mode, start, end)
     except NoData:
         data, versions, settings = [], [], dict(DEFAULT_SETTINGS)
         voltage_unbalance = current_unbalance = {'available': False, 'reason': 'Base de mesures absente.'}
+        thd = THD_UNAVAILABLE
     threshold, target = settings['eng_pf_threshold'], settings['eng_target_pf']
     n_p = sum(b['n_p'] for b in data)
     n_q = sum(b['n_q'] for b in data)
@@ -458,11 +583,12 @@ def power_quality(mode, start, end):
                                     'source': 'colonne reactive_imported (kvarh importés)'},
         'phase_voltage_unbalance': {'available': voltage_unbalance['available'], 'source': 'relevés bruts JSON, 14 jours'},
         'phase_current_unbalance': {'available': current_unbalance['available'], 'source': 'relevés bruts JSON, 14 jours'},
-        'harmonics_thd': {'available': False, 'reason': NOT_MEASURED + ' : les registres THD tension/courant ne sont pas '
-                          'interrogés par le poller Node-RED du PM5110.'},
+        'harmonics_thd': {'available': True, 'samples': thd['samples'],
+                          'source': 'relevés bruts JSON, bloc harmonics (registres 21300–21339), 14 jours'}
+        if thd['available'] else {'available': False, 'reason': thd['reason']},
     }
     base = {'available': False, 'mode': mode, 'start': iso(start), 'end': iso(end), 'capabilities': capabilities,
-            'voltage_unbalance': voltage_unbalance, 'current_unbalance': current_unbalance,
+            'voltage_unbalance': voltage_unbalance, 'current_unbalance': current_unbalance, 'harmonics': thd,
             'settings': {'pf_threshold': threshold, 'target_pf': target,
                          'capex_mad_per_kvar': settings['eng_capacitor_capex_mad_per_kvar']}}
     if not n_q or not n_p:
@@ -559,9 +685,8 @@ def power_quality(mode, start, end):
                                'payback_years': rounded(float(payback), 2) if payback is not None else None,
                                'qc_if_sign_inverted_kvar': rounded(p_ref * max(0.0, tan1_inverted - tan2), 2)
                                if capacitive and p_ref is not None and tan1_inverted is not None else None,
-                               'verdict': verdict},
-            'note': 'Dimensionnement théorique sur le facteur de déplacement. Une étude harmonique et de résonance '
-                    'reste nécessaire (THD non mesuré).'}
+                               'verdict': verdict, 'harmonic_risk': harmonic_risk(thd)},
+            'note': resonance_note(thd)}
 
 
 # ------------------------------------------------- 2. demand & contract ----

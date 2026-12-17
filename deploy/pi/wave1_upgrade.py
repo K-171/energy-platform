@@ -136,11 +136,17 @@ def smoke(before: Path):
     quality = results.get('engineering/power-quality', {})
     if quality.get('available'):
         bank = quality['capacitor_bank']
+        thd = quality.get('harmonics') or {}
+        thd_text = (f"THDu P95 {thd['voltage'].get('p95_pct')} %" if thd.get('available') and thd['voltage'].get('available')
+                    else 'THD : mesuré' if thd.get('available') else 'THD : non mesuré')
         lines.append(f"  cos φ ONEE {quality['energy_weighted']['cos_phi_onee']} · réactif dominant "
-                     f"{quality['energy_weighted']['dominant_reactive']} · Qc {bank['qc_kvar']} kvar · THD : non mesuré")
+                     f"{quality['energy_weighted']['dominant_reactive']} · Qc {bank['qc_kvar']} kvar · {thd_text}")
     if quality:
-        # Missing registers must stay explicit: never a synthesized or zero-filled value.
-        check(quality['capabilities']['harmonics_thd']['available'] is False, 'THD annoncé comme mesuré', failures)
+        # Missing registers must stay explicit: never a synthesized or zero-filled value. THD is announced
+        # as measured only with real samples from the poller's harmonics block.
+        cap = quality['capabilities']['harmonics_thd']
+        check((cap['available'] is False and 'Non mesuré' in cap.get('reason', ''))
+              or (cap['available'] is True and cap.get('samples', 0) > 0), 'THD annoncé sans relevé', failures)
 
     bess_body = {'mode': 'live', 'start_date': str(today - timedelta(days=29)), 'end_date': str(today),
                  'strategy': 'autoconsommation_pv'}

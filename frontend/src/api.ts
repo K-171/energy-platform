@@ -53,6 +53,10 @@ export type Diagnostics={
   timestamp:string|null;synthetic:boolean;voltage_ll_unbalance:Unbalance;current_unbalance:Unbalance;
   en50160:{voltage_ln_ok:boolean|null;voltage_ll_ok:boolean|null;frequency_ok:boolean|null;instantaneous:true;note:string};
   commissioning:{measured_kw:Num|null;expected_kw:Num|null;discrepancy_percent:Num|null;reversed_ct_suspected:boolean;note:string};
+  /** Instantaneous THD (PM5110 harmonics block); absent from older servers. */
+  harmonics?:{available:false;reason:string}|{available:true;instantaneous:true;reference_pct:number;
+    voltage_ln_pct:(number|null)[];voltage_ll_pct:(number|null)[];voltage_ln_avg_pct:number|null;voltage_ll_avg_pct:number|null;
+    voltage_max_pct:number|null;voltage_ok:boolean|null;current_pct:(number|null)[];current_min_kw:number;current_significant:boolean;note:string};
 };
 export type Activity={id:number;activity_date:string;label:string;quantity:Num;unit:string;created_at:string};
 export type CompensationResult={

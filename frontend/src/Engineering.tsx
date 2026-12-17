@@ -7,8 +7,8 @@ import {num,niceAxis,niceScale,nearestIndex} from './auditPresentation';
 import {CardTitle,MethodNote,Metric,Notice,Pill} from './ui';
 import {isPreview} from './offline';
 import {startPolling} from './polling';
-import {NOT_MEASURED,badgeLabel,badgeTone,bessBody,bessError,bessPeriod,defaultBessForm,duration,linePath,monthLabel,pfTone,scale,strategyLabel} from './engineeringModel';
-import type {Badge,BessForm,BessResult,Capability,Cusum,DemandContract,EngineeringSettings,PowerQuality,Strategy,SystemHealth,UnbalanceStat} from './engineeringModel';
+import {NOT_MEASURED,badgeLabel,badgeTone,bessBody,bessError,bessPeriod,defaultBessForm,duration,linePath,monthLabel,pfTone,scale,strategyLabel,thdPhases,thdTone,thdVerdict} from './engineeringModel';
+import type {Badge,BessForm,BessResult,Capability,Cusum,DemandContract,EngineeringSettings,Harmonics,PowerQuality,Strategy,SystemHealth,UnbalanceStat} from './engineeringModel';
 
 type Period={start:string;end:string;mode:Mode};
 
@@ -52,6 +52,23 @@ const capabilityLabels:Record<string,string>={
  power_factor_register:'Registre PF du PM5110',reactive_energy_counter:'Compteur kvarh importés',
  phase_voltage_unbalance:'Tensions par phase',phase_current_unbalance:'Courants par phase',harmonics_thd:'Harmoniques (THD)',
 };
+
+/** THD tile: 14-day P95 / max per phase, or the honest « Non mesuré » with its reason. */
+export function ThdTile({harmonics,fallback}:{harmonics?:Harmonics;fallback?:string}){
+ const title=<small>Harmoniques (THD tension / courant)</small>;
+ if(!harmonics?.available)return <div className="eng-tile">{title}<NotMeasured reason={harmonics?.reason??fallback}/></div>;
+ const {voltage:v,current:c}=harmonics,tone=thdTone(harmonics);
+ return <div className={'eng-tile eng-thd'+(tone==='green'?' eng-tile-green':tone==='amber'?' eng-tile-amber':tone==='critical'?' eng-tile-critical':'')}>
+   {title}
+   {v.available?<>
+     <strong>{format(v.p95_pct,2)}<span> % THDu (P95, {v.p95_phase})</span></strong>
+     <p>{thdPhases(v)} · max {format(v.max_pct,2)} % ({v.max_phase}) le {dateTime(v.max_at_local)} · tension {v.basis} · référence EN 50160 {format(harmonics.reference_pct,0)} %</p>
+   </>:<NotMeasured reason={v.reason}/>}
+   <p>{c.available?<>THDi en charge (P &gt; {format(harmonics.current_min_kw,1)} kW) : {thdPhases(c)} · max {format(c.max_pct,1)} % ({c.max_phase})</>:c.reason.replace(NOT_MEASURED+' : ','THDi : ')}
+     {harmonics.idle_samples>0&&<> · {harmonics.idle_samples} relevé(s) à vide exclus du THDi</>} · {harmonics.sampling}, {harmonics.window_days} derniers jours</p>
+   <Pill tone={tone==='critical'?'critical':tone==='amber'?'amber':tone==='green'?'green':'neutral'}>{thdVerdict(harmonics)}</Pill>
+ </div>;
+}
 
 function UnbalanceTile({title,stat,limit}:{title:string;stat:UnbalanceStat;limit:string}){
  if(!stat.available)return <div className="eng-tile"><small>{title}</small><NotMeasured reason={stat.reason}/></div>;
@@ -105,7 +122,7 @@ export function PowerQualitySection(period:Period){
        <h3>Déséquilibre triphasé <small>NEMA : max|Xᵢ − X̄| / X̄</small></h3>
        <UnbalanceTile title="Tensions composées U12/U23/U31" stat={data.voltage_unbalance} limit="2 %"/>
        <UnbalanceTile title="Courants I1/I2/I3" stat={data.current_unbalance} limit="10 %"/>
-       <div className="eng-tile"><small>Harmoniques (THD tension / courant)</small><NotMeasured reason={data.capabilities.harmonics_thd?.reason}/></div>
+       <ThdTile harmonics={data.harmonics} fallback={data.capabilities.harmonics_thd?.reason}/>
      </div>
    </div>
    {surcharge.monthly.length>0&&<div className="table-scroll eng-table"><table>
